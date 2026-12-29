@@ -1,0 +1,388 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>FitFlow: four decisions in 85 seconds</title>
+<meta name="description" content="Animated summary of FitFlow, a gym-chain analytics project on synthetic data.">
+<style>
+:root{
+  color-scheme:light;
+  --paper:#ffffff; --ink:#191919; --soft:#5c5c66; --line:#e4e3ea;
+  --stay:#6a4ce2; --leave:#f47230; --decide:#fff3cd; --decide-edge:#f2a600;
+  --font:"Segoe UI Variable Display","Segoe UI","Avenir Next","Helvetica Neue",Arial,sans-serif;
+}
+*{box-sizing:border-box}
+html,body{margin:0;background:var(--paper);color:var(--ink);font-family:var(--font)}
+.stage{position:relative;height:100vh;height:100svh;min-height:540px;display:grid;grid-template-rows:1fr auto;overflow:hidden}
+.scene{position:relative;display:grid;grid-template-columns:minmax(0,5fr) minmax(0,7fr);column-gap:clamp(24px,5vw,88px);
+  padding:clamp(20px,5vh,56px) clamp(20px,5vw,80px) 12px;min-height:0}
+canvas{position:absolute;inset:0;width:100%;height:100%;pointer-events:none}
+.captions{position:relative;min-width:0;z-index:1}
+.cap{position:absolute;inset:0;display:flex;flex-direction:column;justify-content:center;gap:clamp(12px,2.4vh,24px);visibility:hidden}
+.cap h2,.cap h1{margin:0;font-weight:650;letter-spacing:-.022em;line-height:1.06;font-size:clamp(28px,3.7vw,56px);text-wrap:balance}
+.cap p{margin:0;font-size:clamp(16px,1.45vw,22px);line-height:1.45;color:var(--soft);max-width:34em}
+.cap p b{color:var(--ink);font-weight:650;font-variant-numeric:tabular-nums}
+.cap .decide{background:var(--decide);color:var(--ink);padding:.75em 1em;border-radius:6px;font-size:clamp(17px,1.6vw,24px);line-height:1.35;font-weight:600}
+.links{display:flex;flex-direction:column;align-items:flex-start;gap:10px;font-size:clamp(16px,1.45vw,21px)}
+a{color:#4c30bd;text-underline-offset:.2em}
+.field{min-width:0;min-height:0}
+.bar{position:relative;z-index:2;display:flex;align-items:center;gap:16px;padding:10px clamp(20px,5vw,80px) 18px}
+button{font:inherit;color:inherit;background:none;border:0;cursor:pointer;padding:0}
+:focus-visible{outline:3px solid var(--stay);outline-offset:3px;border-radius:4px}
+#play{flex:none;min-width:92px;height:44px;border-radius:22px;background:var(--ink);color:#fff;font-weight:600;font-size:15px}
+.track{flex:1;display:flex;gap:4px;min-width:0}
+.seg{min-width:0;height:44px;text-align:left;font-size:13px;color:var(--soft);display:flex;flex-direction:column;justify-content:center;gap:6px}
+.seg i{display:block;width:100%;height:4px;border-radius:2px;background:var(--line);overflow:hidden}
+.seg i::after{content:"";display:block;height:100%;width:100%;background:var(--stay);transform-origin:0 50%;transform:scaleX(var(--p,0))}
+.seg span{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.seg[aria-current=true]{color:var(--ink);font-weight:600}
+.notes{border-top:1px solid var(--line);padding:clamp(28px,6vh,64px) clamp(20px,5vw,80px);max-width:1100px}
+.notes h2{margin:0 0 12px;font-size:24px;letter-spacing:-.01em}
+.notes p{color:var(--soft);line-height:1.55;max-width:70ch}
+.scroll{overflow-x:auto}
+table{border-collapse:collapse;width:100%;min-width:560px;font-size:15px;line-height:1.45}
+th,td{text-align:left;vertical-align:top;padding:10px 16px 10px 0;border-bottom:1px solid var(--line)}
+td:nth-child(2){font-variant-numeric:tabular-nums}
+code{font-size:.92em}
+@media (max-width:820px){
+  .scene{grid-template-columns:minmax(0,1fr);grid-template-rows:minmax(0,46fr) minmax(0,54fr);row-gap:14px;padding-top:20px}
+  .cap{justify-content:flex-start;gap:10px}
+  .cap h1,.cap h2{font-size:clamp(25px,7.2vw,36px)}
+  .cap p{font-size:15.5px;line-height:1.38}
+  .cap .decide{font-size:16px;padding:.6em .8em}
+  .bar{gap:12px;padding-bottom:12px}
+  #play{min-width:80px}
+  .seg span{display:none}
+}
+@media (max-width:360px),(max-width:820px) and (max-height:620px){
+  .stage{min-height:620px}
+  .scene{grid-template-rows:minmax(0,50fr) minmax(0,50fr)}
+  .cap{gap:8px}
+  .cap h1,.cap h2{font-size:23px}
+  .cap p{font-size:14.5px}
+  .cap .decide{font-size:15px}
+}
+</style>
+</head>
+<body>
+<main>
+<section class="stage" aria-label="FitFlow animated summary">
+  <div class="scene">
+    <canvas id="c" aria-hidden="true"></canvas>
+    <div class="captions" id="captions">
+      <div class="cap" data-scene="0">
+        <h1>A gym chain, four clubs, four decisions</h1>
+        <p data-at="3.4"><b>13,535</b> active members on 31 December 2025. One dot is 100 members.</p>
+        <p data-at="4.6">FitFlow is fictional and all its data is synthetic.</p>
+      </div>
+      <div class="cap" data-scene="1">
+        <h2>Who is leaving?</h2>
+        <p data-at="1"><b>6,985</b> exits in 2025. Four in five were members who chose to leave, not payments that failed.</p>
+        <p data-at="7.4">Monthly plans lose about <b>6%</b> of their members every month. The annual plan loses <b>1.5%</b>.</p>
+        <div class="decide" data-at="11">Keep members first, recover payments second. Start with monthly plans.</div>
+      </div>
+      <div class="cap" data-scene="2">
+        <h2>When do they decide?</h2>
+        <p data-at="1">Follow 100 people who join. After a year, <b>55</b> are still active.</p>
+        <p data-at="11">On monthly plans, members are most likely to ask to cancel in the <b>first two months</b> after joining.</p>
+        <div class="decide" data-at="14.4">Start onboarding in the first month, before they ask to leave.</div>
+      </div>
+      <div class="cap" data-scene="3">
+        <h2>What do failed payments cost?</h2>
+        <p data-at="1">Take 100 payments that fail at the first attempt. Automatic retries on day 3 and day 7 recover <b>54</b>.</p>
+        <p data-at="6">In 2025, <b>€114,808</b> was written off.</p>
+        <div class="decide" data-at="8">Keep the retries, and contact the member before the last one.</div>
+      </div>
+      <div class="cap" data-scene="4">
+        <h2>Are the clubs full?</h2>
+        <p data-at="1">Picture 100 places. On weekdays the clubs fill in the morning, at lunch and in the evening, with a quiet gap at <b>17:00</b>.</p>
+        <p data-at="10">Even the fullest hour, <b>19:00 at weekends</b>, averages 66 of 100.</p>
+        <div class="decide" data-at="12.4">Do not add capacity yet. Move demand to the quiet hours.</div>
+      </div>
+      <div class="cap" data-scene="5">
+        <h2>How the numbers are made</h2>
+        <p data-at="1">A seeded Python program generates the data. BigQuery stores it, dbt models and tests it, Tableau shows it.</p>
+        <p data-at="3.4">The main effects were built in by the generator. The project shows that the method measures them.</p>
+      </div>
+      <div class="cap" data-scene="6">
+        <h2>See the full project</h2>
+        <div class="links" data-at=".8">
+          <a href="https://public.tableau.com/app/profile/rui.caleiras/viz/FitFlow/Summary">Dashboard on Tableau Public</a>
+          <a href="https://github.com/RCaleiras/p3-fitflow/blob/main/docs/report/executive_report.pdf">Two-page executive report</a>
+          <a href="https://github.com/RCaleiras/p3-fitflow">Code on GitHub</a>
+        </div>
+        <p data-at="1.6">Rui Caleiras</p>
+      </div>
+    </div>
+    <div class="field" id="field"></div>
+  </div>
+  <div class="bar">
+    <button id="play" type="button">Pause</button>
+    <div class="track" id="track"></div>
+  </div>
+</section>
+
+<section class="notes">
+  <h2>Figures and sources</h2>
+  <p>Every figure covers the four clubs together. All data is synthetic. Dots are rounded to whole units; the table has the exact values. The queries are in <code>warehouse/analyses/</code>.</p>
+  <div class="scroll"><table>
+    <thead><tr><th>Figure</th><th>Value</th><th>Query</th></tr></thead>
+    <tbody>
+      <tr><td>Active members, 31 December 2025</td><td>13,535 (Lisboa Baixa 4,546; Porto Boavista 3,701; Lisboa Parque das Nações 3,216; Margem Sul 2,072)</td><td><code>summary_tiles_2025</code></td></tr>
+      <tr><td>Exits in 2025</td><td>6,985: 5,581 voluntary, 1,404 after a failed payment</td><td><code>payment_failures_2025</code></td></tr>
+      <tr><td>Average monthly churn by plan, 2025</td><td>Monthly Standard 6.17%, Monthly Off-peak 6.07%, Premium 5.85%, Annual 1.55%</td><td><code>churn_drivers_2025</code></td></tr>
+      <tr><td>Still active after joining, 2023 to 2025</td><td>98.25% after 1 month, 83.88% after 3, 72.21% after 6, 54.92% after 12. Each month uses only the joining groups old enough to have it.</td><td><code>cohort_retention_curve</code></td></tr>
+      <tr><td>Cancellation requests on monthly plans, by month after joining (January 2023 to November 2025)</td><td>7.78%, 7.49%, 5.32%, 3.86%, 3.92%, 3.85%</td><td><code>churn_by_tenure_month_and_billing</code></td></tr>
+      <tr><td>Failed payments recovered, 2025</td><td>54.29%, without the 47 invoices still being retried at the end of the data. €114,808.40 written off.</td><td><code>payment_failures_2025</code></td></tr>
+      <tr><td>Share of maximum safe occupancy, 2025</td><td>Weekdays: 60.12% at 13:00, 19.58% at 17:00, 57.54% at 20:00. Weekends at 19:00: 65.60%. Hourly averages; peaks within an hour are higher.</td><td><code>utilisation_by_hour_2025</code></td></tr>
+    </tbody>
+  </table></div>
+</section>
+</main>
+
+<script>
+(() => {
+'use strict';
+// ---- Data (exact values; dots are rounded from these) ----
+const DATA = {
+  clubs: [['Lisboa Baixa',4546],['Porto Boavista',3701],['Parque das Nações',3216],['Margem Sul',2072]],
+  exits: {voluntary:5581, payment:1404},
+  plans: [['Monthly Standard',6.1696],['Monthly Off-peak',6.0720],['Premium (monthly)',5.8480],['Annual',1.5466]],
+  retention: [99.57,98.25,90.73,83.88,78.06,74.96,72.21,69.5,67.27,65.17,62.93,61.15,54.92],
+  requests: [7.78,7.49,5.32,3.86,3.92],   // months 1 to 5 after joining
+  recovered: 54.29,
+  weekday: {6:8.87,7:36.46,8:56.76,9:42.25,10:26.86,11:29.56,12:56.69,13:60.12,14:33.33,15:30.14,16:25.16,17:19.58,18:36.28,19:55.57,20:57.54,21:40.81,22:21.9},
+  weekend: {8:31.09,9:45.38,10:25.91,11:23.8,12:43.2,13:45.18,14:25.0,15:22.53,16:22.27,17:22.56,18:42.79,19:65.6}
+};
+const SCENES = [['Intro',8],['Churn',16],['Retention',19],['Revenue',12.5],['Utilisation',17],['Method',9],['Links',3.5]];
+const START = SCENES.map((_,i)=>SCENES.slice(0,i).reduce((s,x)=>s+x[1],0));
+const TOTAL = START[6]+SCENES[6][1];
+
+const STAY=[106,76,226], LEAVE=[244,114,48], EMPTY=[201,200,212];
+const INK='#191919', SOFT='#5c5c66', LINE='#e4e3ea';
+const N = DATA.requests.reduce((s,v)=>s+Math.round(v*10),0);   // the largest formation needs this many dots
+const FONT = getComputedStyle(document.body).fontFamily;
+
+// ---- Helpers ----
+const clamp=(v,a=0,b=1)=>Math.min(b,Math.max(a,v));
+const mix=(a,b,p)=>a+(b-a)*p;
+const ease=p=>p<.5?4*p*p*p:1-Math.pow(-2*p+2,3)/2;
+const hash=i=>{const s=Math.sin(i*127.1+11.7)*43758.5453;return s-Math.floor(s)};
+const order=(n,salt)=>[...Array(n).keys()].sort((a,b)=>hash(a+salt)-hash(b+salt));
+const rank=(n,salt)=>{const r=Array(n);order(n,salt).forEach((d,k)=>r[d]=k);return r};
+const RANK100=rank(100,3), RANKROOM=rank(100,57), RANKPAY=rank(100,91);
+const fmt=n=>n.toLocaleString('en-US');
+const dot=(x,y,r,c,a=1,h=0)=>({x,y,r,c,a,h});
+const canvas=document.getElementById('c'), ctx=canvas.getContext('2d');
+const field=document.getElementById('field');
+let F={x:0,y:0,w:1,h:1}, W=1, H=1, small=false, word=[];
+
+function text(s,x,y,size,o={}){
+  ctx.font=`${o.weight||400} ${size}px ${FONT}`; ctx.fillStyle=o.color||INK; ctx.textAlign=o.align||'left';
+  ctx.textBaseline=o.base||'alphabetic'; ctx.fillText(s,x,y);
+}
+// A cols x rows grid centred in box b; returns position and spacing.
+function grid(b,cols,rows,max=44){
+  const s=Math.min(b.w/cols,b.h/rows,max), x0=b.x+(b.w-s*cols)/2+s/2, y0=b.y+(b.h-s*rows)/2+s/2;
+  return {s,x0,y0,at:(j,byCol)=>byCol?[x0+Math.floor(j/rows)*s,y0+(j%rows)*s]:[x0+(j%cols)*s,y0+Math.floor(j/cols)*s]};
+}
+const hide=(p)=>({...p,a:0});
+
+// ---- Formations: where every dot is at time T ----
+const formWord={
+  pos:i=>{const p=word[i%word.length]; const d=dot(p[0],p[1],p[2],STAY); return i<word.length?d:hide(d)},
+};
+const clubDots=DATA.clubs.map(c=>Math.round(c[1]/100));
+const clubOf=clubDots.flatMap((n,c)=>Array.from({length:n},(_,k)=>[c,k]));
+function clubBox(c){
+  const gx=F.w*.08, w=(F.w-gx)/2, h=F.h/2;
+  return {x:F.x+(c%2)*(w+gx),y:F.y+Math.floor(c/2)*h+34,w,h:h-52};
+}
+const formClubs={
+  pos:i=>{const [c,k]=clubOf[i%clubOf.length], g=grid(clubBox(c),9,5,40), b=clubBox(c), [x,y]=g.at(k);
+    const d=dot(x-(g.x0-g.s/2-b.x),y-(g.y0-g.s/2-b.y),g.s*.38,STAY); return i<clubOf.length?d:hide(d)},
+  draw(){DATA.clubs.forEach((c,k)=>{const b=clubBox(k),z=small?13:17;
+    text(c[0],b.x,b.y-12,z,{weight:600}); const w=ctx.measureText(c[0]).width;
+    if(w+48<b.w) text(fmt(c[1]),b.x+w+10,b.y-12,z,{color:SOFT});})}
+};
+const nVol=Math.round(DATA.exits.voluntary/100), nPay=Math.round(DATA.exits.payment/100);
+const exitGeo=()=>{const top=58,s=Math.min(F.w/11.2,(F.h-top)/7,54),x0=F.x+(F.w-s*11.2)/2,y0=F.y+top+(F.h-top-s*7)/2;return{s,x0,y0}};
+const formExits={
+  pos:i=>{const {s,x0,y0}=exitGeo(), j=i%(nVol+nPay), pay=j>=nVol, k=pay?j-nVol:j;
+    const x=x0+(pay?9.2+(k%2):k%8)*s+s/2, y=y0+Math.floor(k/(pay?2:8))*s+s/2;
+    const d=dot(x,y,s*.36,LEAVE,1,pay?1:0); return i<nVol+nPay?d:hide(d)},
+  draw(){const {s,x0,y0}=exitGeo(),z=small?14:18;
+    text(fmt(DATA.exits.voluntary),x0,y0-30,z,{weight:650}); text('chose to leave',x0,y0-11,z-2,{color:SOFT});
+    const r=x0+11.2*s; text(fmt(DATA.exits.payment),r,y0-30,z,{weight:650,align:'right'}); text('failed payment',r,y0-11,z-2,{color:SOFT,align:'right'});
+    text('One dot is 100 exits',x0,y0+7*s+(small?16:26),small?12:14,{color:SOFT});}
+};
+const planDots=DATA.plans.map(p=>Math.round(p[1]*10));
+const planOf=planDots.flatMap((n,p)=>Array.from({length:n},(_,k)=>[p,k]));
+const planGeo=()=>{const s=Math.min(F.w/31,(F.h-30)/4/4.2,22),row=(F.h-30)/4;return{s,row}};
+const formPlans={
+  pos:i=>{const [p,k]=planOf[i%planOf.length],{s,row}=planGeo();
+    const d=dot(F.x+(k>>1)*s+s/2,F.y+30+p*row+30+(k%2)*s+s/2,s*.38,LEAVE); return i<planOf.length?d:hide(d)},
+  draw(){const {row}=planGeo(),z=small?14:18;
+    text('Out of 1,000 members, how many leave in a month',F.x,F.y+12,small?12.5:15,{color:SOFT});
+    DATA.plans.forEach((p,k)=>{const y=F.y+30+k*row+20; text(p[0],F.x,y,z,{weight:600});
+      const w=ctx.measureText(p[0]).width; text(String(planDots[k]),F.x+w+12,y,z,{color:SOFT});});}
+};
+// Retention: the joining group loses dots as the months pass.
+const RET0=START[2]+2.6, PER=.58;
+const ageAt=T=>clamp((T-RET0)/PER,0,12);
+const alive=DATA.retention.map((v,a)=>a===0?100:Math.round(v));
+const leaveAge=RANK100.map(r=>{const a=alive.findIndex(n=>r>=n);return a<0?Infinity:a});
+const groupGeo=(top)=>grid({x:F.x,y:F.y+top,w:F.w,h:F.h-top-18},10,10,46);
+const formGroup={
+  pos:(i,T)=>{const j=i%100,g=groupGeo(small?58:92),[x,y]=g.at(j);
+    const q=clamp((T-(RET0+(leaveAge[j]-.6)*PER))/1.1), out=ease(clamp((q-.25)/.75));
+    const c=STAY.map((v,k)=>mix(v,LEAVE[k],clamp(q*4)));
+    const d=dot(x+out*g.s*2.2*(hash(j)-.2),y+out*g.s*2.4,g.s*.36*(1-out*.4),c,1-out);
+    return i<100?d:hide(d)},
+  draw(T){const a=Math.floor(ageAt(T)+1e-6),g=groupGeo(small?58:92),x=g.x0-g.s/2,z=small?40:64;
+    text(String(alive[a]),x,g.y0-g.s/2-(small?14:22),z,{weight:650}); const w=ctx.measureText(String(alive[a])).width;
+    text(a===0?'join':a===1?'still active after 1 month':`still active after ${a} months`,x+w+12,g.y0-g.s/2-(small?14:22),small?14:19,{color:SOFT});}
+};
+const reqDots=DATA.requests.map(v=>Math.round(v*10));
+const reqOf=reqDots.flatMap((n,m)=>Array.from({length:n},(_,k)=>[m,k]));
+const reqGeo=()=>{const top=34,bot=44,s=Math.min(F.w/5/6,(F.h-top-bot-24)/16,22);return{s,col:F.w/5,base:F.y+F.h-bot}};
+const formRequests={
+  pos:i=>{const [m,k]=reqOf[i%reqOf.length],{s,col,base}=reqGeo();
+    return dot(F.x+m*col+(k%5)*s+s/2,base-Math.floor(k/5)*s-s/2,s*.38,LEAVE)},
+  draw(){const {s,col,base}=reqGeo(),z=small?13:17;
+    text(small?'Out of 1,000 members, how many ask to cancel':'Out of 1,000 members on monthly plans, how many ask to cancel',F.x,F.y+12,small?12.5:15,{color:SOFT});
+    reqDots.forEach((n,m)=>{text(String(n),F.x+m*col,base-Math.ceil(n/5)*s-8,z,{weight:650});
+      text((small?'':'Month ')+(m+1),F.x+m*col,base+22,small?13:15,{color:SOFT});});
+    if(small) text('Months after joining',F.x,base+40,12,{color:SOFT});}
+};
+// Revenue: 100 failed payments, recovered ones move to the right.
+const nRec=Math.round(DATA.recovered), PAY0=START[3]+3;
+const payGeo=()=>{const top=58,s=Math.min(F.w/13,(F.h-top)/9.4,46),x0=F.x+(F.w-13*s)/2,y0=F.y+top+(F.h-top-9*s)/2;return{s,x0,y0}};
+const formPayments={
+  pos:(i,T)=>{const j=i%100,{s,x0,y0}=payGeo(),r=RANKPAY[j],rec=r<nRec;
+    const q=rec?ease(clamp((T-PAY0-(r/nRec)*1.6)/1.1)):0, g=grid({x:x0,y:y0,w:12*s,h:9*s},12,9,s);
+    const [sx,sy]=g.at(j), k=rec?r:r-nRec, settle=ease(clamp((T-PAY0-2.6)/1));
+    const tx=x0+(rec?7:0)*s+(k%6)*s+s/2, ty=y0+Math.floor(k/6)*s+s/2;
+    const p=rec?q:settle, c=LEAVE.map((v,n)=>mix(v,STAY[n],q));
+    const d=dot(mix(sx,tx,p),mix(sy,ty,p),s*.36,c,1,rec?1-q:1); return i<100?d:hide(d)},
+  draw(T){const {s,x0,y0}=payGeo(),z=small?14:18,p=clamp((T-PAY0-3.2)/.5),A=ctx.globalAlpha;
+    ctx.globalAlpha=A*clamp(1-(T-PAY0)/.5); text('100 failed payments',x0,y0-14,z,{weight:600});
+    ctx.globalAlpha=A*p; text(String(100-nRec),x0,y0-30,z,{weight:650}); text('not recovered',x0,y0-11,z-2,{color:SOFT});
+    text(String(nRec),x0+7*s,y0-30,z,{weight:650}); text('recovered',x0+7*s,y0-11,z-2,{color:SOFT}); ctx.globalAlpha=A;}
+};
+// Utilisation: a room with 100 places, hour by hour.
+const DAY0=START[4]+2.2, DAYLEN=7, WE0=DAY0+DAYLEN+.5, WELEN=2.6;
+function hourAt(T){return T<WE0?{set:DATA.weekday,name:'Weekday',h:mix(6,22,clamp((T-DAY0)/DAYLEN))}
+  :{set:DATA.weekend,name:'Weekend',h:mix(8,19,clamp((T-WE0)/WELEN))}}
+function levelAt(u){const a=Math.floor(u.h),b=Math.min(a+1,Math.max(...Object.keys(u.set)));return mix(u.set[a],u.set[b],ease(u.h-a))}
+const roomGeo=()=>{const top=small?52:84,bars=F.h*.24;return{g:grid({x:F.x,y:F.y+top,w:F.w,h:F.h-top-bars-34},20,5,34),bars}};
+const formRoom={
+  pos:(i,T)=>{const j=i%100,{g}=roomGeo(),[x,y]=g.at(j),on=clamp(levelAt(hourAt(T))-RANKROOM[j]+.5)*clamp((T-DAY0+1)/.8);
+    const d=dot(x,y,g.s*.37,EMPTY.map((v,k)=>mix(v,STAY[k],on)),1,1-on); return i<100?d:hide(d)},
+  draw(T){const u=hourAt(T),h=Math.round(u.h),{g,bars}=roomGeo(),x=g.x0-g.s/2,z=small?34:56,y=g.y0-g.s/2-(small?14:20);
+    const label=String(h).padStart(2,'0')+':00'; text(label,x,y,z,{weight:650}); const w=ctx.measureText(label).width;
+    text(`${u.name}, ${Math.round(u.set[h])} of 100 places taken`,x+w+12,y,small?13:19,{color:SOFT});
+    const bw=20*g.s/17,base=F.y+F.h-24,A=ctx.globalAlpha;
+    ctx.fillStyle=LINE; ctx.fillRect(x,base,20*g.s,1);
+    for(let k=6;k<=22;k++){ if(!(k in u.set))continue; const bx=x+(k-6)*bw,bh=u.set[k]/70*bars,seen=k<=h;
+      ctx.globalAlpha=A*(k===h?1:seen?.38:.1); ctx.fillStyle='#6a4ce2'; ctx.beginPath(); ctx.roundRect(bx+1,base-bh,bw-2,bh,[3,3,0,0]); ctx.fill();}
+    ctx.globalAlpha=A; [7,13,17,20].forEach(k=>text(k+':00',x+(k-6+.5)*bw,base+18,small?11:14,{color:SOFT,align:'center'}));}
+};
+// Method: scattered data on the left, tidy lanes after dbt.
+const STEPS=[['Python','nine raw tables'],['BigQuery','3.4 million visit rows'],['dbt','models and tests'],['Tableau','five pages']];
+const FLOW=150;
+const formFlow={
+  pos:(i,T)=>{const p=(hash(i+5)+T*.07)%1, tidy=ease(clamp((p-.5)/.2)), lane=i%5;
+    const spread=(hash(i+40)-.5), across=mix(spread*.9,(lane-2)*.13,tidy);
+    const edge=clamp(p/.05)*clamp((1-p)/.05), r=small?4:6.5;
+    const d=small?dot(F.x+F.w*.22+across*F.w*.42,F.y+p*F.h,r,STAY,edge):dot(F.x+p*F.w,F.y+F.h*.4+across*F.h*.6,r,STAY,edge);
+    return i<FLOW?d:hide(d)},
+  draw(){STEPS.forEach((s,k)=>{const f=(k+.5)/4;
+    if(small){const y=F.y+f*F.h,x=F.x+F.w*.52; text(s[0],x,y,17,{weight:650}); text(s[1],x,y+19,13,{color:SOFT});}
+    else{const x=F.x+f*F.w,y=F.y+F.h*.82; ctx.fillStyle=LINE; ctx.fillRect(x,F.y+F.h*.08,1,F.h*.66);
+      text(s[0],x,y,20,{weight:650,align:'center'}); text(s[1],x,y+22,14,{color:SOFT,align:'center'});}});}
+};
+const KEYS=[[0,formWord],[3,formClubs],[START[1]+.2,formExits],[START[1]+7,formPlans],[START[2]+.2,formGroup],[START[2]+10.6,formRequests],
+  [START[3]+.2,formPayments],[START[4]+.2,formRoom],[START[5]+.2,formFlow],[START[6]+.2,formWord]];
+const MOVE=1.05, SPREAD=.55;
+
+// ---- Drawing ----
+function render(T){
+  ctx.clearRect(0,0,W,H);
+  let k=KEYS.length-1; while(k>0&&KEYS[k][0]>T)k--;
+  const [t0,to]=KEYS[k], from=k?KEYS[k-1][1]:null, since=T-t0;
+  for(let i=0;i<N;i++){
+    let d=to.pos(i,T);
+    if(from&&since<MOVE+SPREAD){
+      const p=ease(clamp((since-hash(i)*SPREAD)/MOVE)), a=from.pos(i,Math.min(T,t0));
+      d={x:mix(a.x,d.x,p),y:mix(a.y,d.y,p),r:mix(a.r,d.r,p),a:mix(a.a,d.a,p),h:mix(a.h,d.h,p),c:a.c.map((v,n)=>mix(v,d.c[n],p))};
+    }
+    if(d.a<.01)continue;
+    const col=d.c.map(Math.round).join();
+    ctx.globalAlpha=d.a*(1-d.h); ctx.fillStyle=`rgb(${col})`; ctx.beginPath(); ctx.arc(d.x,d.y,d.r,0,7); ctx.fill();
+    if(d.h>.02){const lw=Math.max(1.5,d.r*.24); ctx.globalAlpha=d.a*Math.min(1,d.h*1.5); ctx.strokeStyle=`rgb(${col})`; ctx.lineWidth=lw;
+      ctx.beginPath(); ctx.arc(d.x,d.y,Math.max(.5,d.r-lw/2),0,7); ctx.stroke();}
+  }
+  if(from&&from.draw&&since<.35){ctx.globalAlpha=1-since/.35; from.draw(Math.min(T,t0));}
+  if(to.draw){ctx.globalAlpha=clamp((since-(k?.9:0))/.5); if(ctx.globalAlpha>0)to.draw(T);}
+  ctx.globalAlpha=1;
+  const s=sceneAt(T);
+  caps.forEach((cap,i)=>{
+    const local=T-START[i], end=SCENES[i][1], last=i===6;
+    const vis=i===s; cap.el.style.visibility=vis?'visible':'hidden'; if(!vis)return;
+    const out=last?1:clamp((end-local)/.35);
+    cap.items.forEach(({el,at})=>{const p=ease(clamp((local-at)/.6)); el.style.opacity=p*out; el.style.transform=`translateY(${(1-p)*14}px)`;
+      el.style.visibility=p>0?'inherit':'hidden';});
+  });
+  segs.forEach((b,i)=>{b.style.setProperty('--p',clamp((T-START[i])/SCENES[i][1])); b.setAttribute('aria-current',i===s)});
+}
+function sceneAt(T){let s=6;while(s>0&&START[s]>T)s--;return s}
+
+function buildWord(){
+  const o=document.createElement('canvas'), x=o.getContext('2d',{willReadFrequently:true});
+  const w=Math.max(200,Math.round(F.w)), h=Math.round(w*.36); o.width=w;o.height=h;
+  let size=h; do{x.font=`700 ${size}px ${FONT}`;size-=2}while(x.measureText('FitFlow').width>w*.98);
+  x.textBaseline='middle';x.textAlign='center';x.fillText('FitFlow',w/2,h/2);
+  const px=x.getImageData(0,0,w,h).data; let pts=[],step=w/90;
+  for(;;){pts=[];for(let b=step/2;b<h;b+=step)for(let a=step/2;a<w;a+=step)if(px[(Math.floor(b)*w+Math.floor(a))*4+3]>120)pts.push([a,b]);
+    if(pts.length<=N)break; step*=1.03;}
+  word=pts.map(p=>[F.x+p[0],F.y+(F.h-h)/2+p[1],step*.42]);
+}
+function layout(){
+  const box=canvas.parentElement.getBoundingClientRect(), f=field.getBoundingClientRect(), dpr=Math.min(3,window.devicePixelRatio||1);
+  W=box.width;H=box.height;canvas.width=Math.round(W*dpr);canvas.height=Math.round(H*dpr);
+  small=window.innerWidth<=820;
+  // Large screens draw the same layout enlarged, so dots and labels grow together.
+  const zoom=small?1:Math.min(2.2,Math.max(1,Math.min(f.width/640,f.height/540)));
+  ctx.setTransform(dpr*zoom,0,0,dpr*zoom,0,0);
+  F={x:(f.left-box.left)/zoom,y:(f.top-box.top)/zoom,w:f.width/zoom,h:f.height/zoom}; buildWord(); render(time);
+}
+
+// ---- Player ----
+const caps=[...document.querySelectorAll('.cap')].map(el=>({el,items:[...el.children].map(c=>({el:c,at:parseFloat(c.dataset.at||'.25')}))}));
+caps[0].items[0].at=-1;
+const track=document.getElementById('track'), play=document.getElementById('play');
+const still=matchMedia('(prefers-reduced-motion: reduce)').matches;
+const segs=SCENES.map(([name,len],i)=>{const b=document.createElement('button');b.type='button';b.className='seg';b.style.flex=`${len} 1 0`;
+  b.innerHTML=`<i></i><span>${name}</span>`;b.setAttribute('aria-label',`Go to ${name}`);
+  b.onclick=()=>seek(playing?START[i]:START[i]+SCENES[i][1]-.5);track.append(b);return b});
+let time=0, playing=false, prev=0;
+function setPlaying(on){playing=on;play.textContent=on?'Pause':time>=TOTAL?'Replay':'Play';if(on){prev=performance.now();requestAnimationFrame(tick)}}
+function seek(t){time=clamp(t,0,TOTAL);render(time);if(!playing)play.textContent=time>=TOTAL?'Replay':'Play'}
+function tick(now){if(!playing)return;time+=Math.min(.1,Math.max(0,(now-prev)/1000));prev=now;
+  if(time>=TOTAL){time=TOTAL;render(time);setPlaying(false);return}
+  render(time);requestAnimationFrame(tick)}
+play.onclick=()=>{if(!playing&&time>=TOTAL)time=0;setPlaying(!playing)};
+addEventListener('keydown',e=>{
+  if(e.target.closest('a,button')&&e.key===' ')return;
+  if(e.key===' '&&scrollY<40){e.preventDefault();play.click()}
+  if(e.key==='ArrowRight')seek(time+5); if(e.key==='ArrowLeft')seek(time-5);});
+new ResizeObserver(layout).observe(canvas.parentElement);
+layout();
+if(still)seek(START[0]+SCENES[0][1]-.5);else setPlaying(true);
+window.fitflow={seek:t=>{setPlaying(false);seek(t)},START,TOTAL,DATA};
+})();
+</script>
+</body>
+</html>
