@@ -7,14 +7,14 @@
 <meta name="description" content="Animated summary of FitFlow, a gym-chain analytics project on synthetic data.">
 <style>
 :root{
-  color-scheme:light;
-  --paper:#ffffff; --ink:#191919; --soft:#5c5c66; --line:#e4e3ea;
-  --stay:#6a4ce2; --leave:#f47230; --decide:#fff3cd; --decide-edge:#f2a600;
+  color-scheme:dark;
+  --paper:#1d1d20; --paper-top:#3d3d43; --ink:#ffffff; --soft:#c6c6ce; --line:#57575f;
+  --stay:#907af8; --leave:#e8702f; --decide:#fff3cd; --on-light:#191919; --decide-edge:#f2a600;
   --font:"Segoe UI Variable Display","Segoe UI","Avenir Next","Helvetica Neue",Arial,sans-serif;
 }
 *{box-sizing:border-box}
 html,body{margin:0;background:var(--paper);color:var(--ink);font-family:var(--font)}
-.stage{position:relative;height:100vh;height:100svh;min-height:540px;display:grid;grid-template-rows:1fr auto;overflow:hidden}
+.stage{position:relative;background:linear-gradient(165deg,var(--paper-top),var(--paper));height:100vh;height:100svh;min-height:540px;display:grid;grid-template-rows:1fr auto;overflow:hidden}
 .scene{position:relative;display:grid;grid-template-columns:minmax(0,5fr) minmax(0,7fr);column-gap:clamp(24px,5vw,88px);
   padding:clamp(20px,5vh,56px) clamp(20px,5vw,80px) 12px;min-height:0}
 canvas{position:absolute;inset:0;width:100%;height:100%;pointer-events:none}
@@ -23,14 +23,14 @@ canvas{position:absolute;inset:0;width:100%;height:100%;pointer-events:none}
 .cap h2,.cap h1{margin:0;font-weight:650;letter-spacing:-.022em;line-height:1.06;font-size:clamp(28px,3.7vw,56px);text-wrap:balance}
 .cap p{margin:0;font-size:clamp(16px,1.45vw,22px);line-height:1.45;color:var(--soft);max-width:34em}
 .cap p b{color:var(--ink);font-weight:650;font-variant-numeric:tabular-nums}
-.cap .decide{background:var(--decide);color:var(--ink);padding:.75em 1em;border-radius:6px;font-size:clamp(17px,1.6vw,24px);line-height:1.35;font-weight:600}
+.cap .decide{background:var(--decide);color:var(--on-light);padding:.75em 1em;border-radius:6px;font-size:clamp(17px,1.6vw,24px);line-height:1.35;font-weight:600}
 .links{display:flex;flex-direction:column;align-items:flex-start;gap:10px;font-size:clamp(16px,1.45vw,21px)}
-a{color:#4c30bd;text-underline-offset:.2em}
+a{color:#c3b6ff;text-underline-offset:.2em}
 .field{min-width:0;min-height:0}
 .bar{position:relative;z-index:2;display:flex;align-items:center;gap:16px;padding:10px clamp(20px,5vw,80px) 18px}
 button{font:inherit;color:inherit;background:none;border:0;cursor:pointer;padding:0}
 :focus-visible{outline:3px solid var(--stay);outline-offset:3px;border-radius:4px}
-#play{flex:none;min-width:92px;height:44px;border-radius:22px;background:var(--ink);color:#fff;font-weight:600;font-size:15px}
+#play{flex:none;min-width:92px;height:44px;border-radius:22px;background:var(--ink);color:var(--on-light);font-weight:600;font-size:15px}
 .track{flex:1;display:flex;gap:4px;min-width:0}
 .seg{min-width:0;height:44px;text-align:left;font-size:13px;color:var(--soft);display:flex;flex-direction:column;justify-content:center;gap:6px}
 .seg i{display:block;width:100%;height:4px;border-radius:2px;background:var(--line);overflow:hidden}
@@ -159,8 +159,8 @@ const SCENES = [['Intro',8],['Churn',16],['Retention',19],['Revenue',12.5],['Uti
 const START = SCENES.map((_,i)=>SCENES.slice(0,i).reduce((s,x)=>s+x[1],0));
 const TOTAL = START[6]+SCENES[6][1];
 
-const STAY=[106,76,226], LEAVE=[244,114,48], EMPTY=[201,200,212];
-const INK='#191919', SOFT='#5c5c66', LINE='#e4e3ea';
+const STAY=[144,122,248], LEAVE=[232,112,47], EMPTY=[98,98,108];
+const INK='#ffffff', SOFT='#c6c6ce', LINE='#57575f';
 const N = DATA.requests.reduce((s,v)=>s+Math.round(v*10),0);   // the largest formation needs this many dots
 const FONT = getComputedStyle(document.body).fontFamily;
 
@@ -286,7 +286,7 @@ const formRoom={
     const bw=20*g.s/17,base=F.y+F.h-24,A=ctx.globalAlpha;
     ctx.fillStyle=LINE; ctx.fillRect(x,base,20*g.s,1);
     for(let k=6;k<=22;k++){ if(!(k in u.set))continue; const bx=x+(k-6)*bw,bh=u.set[k]/70*bars,seen=k<=h;
-      ctx.globalAlpha=A*(k===h?1:seen?.38:.1); ctx.fillStyle='#6a4ce2'; ctx.beginPath(); ctx.roundRect(bx+1,base-bh,bw-2,bh,[3,3,0,0]); ctx.fill();}
+      ctx.globalAlpha=A*(k===h?1:seen?.38:.1); ctx.fillStyle='#907af8'; ctx.beginPath(); ctx.roundRect(bx+1,base-bh,bw-2,bh,[3,3,0,0]); ctx.fill();}
     ctx.globalAlpha=A; [7,13,17,20].forEach(k=>text(k+':00',x+(k-6+.5)*bw,base+18,small?11:14,{color:SOFT,align:'center'}));}
 };
 // Method: scattered data on the left, tidy lanes after dbt.
