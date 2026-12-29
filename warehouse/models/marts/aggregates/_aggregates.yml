@@ -1,0 +1,546 @@
+version: 2
+
+models:
+  - name: mart_club_hour_utilisation
+    description: >
+      Grain: one row per club and open hour slot (club_id, slot_start), the same grain as fct_club_hour_occupancy with
+      the date attributes the Tableau utilisation profile needs (month_start, iso_weekday from dim_date). Implements
+      the occupancy, capacity-hours and utilisation rules of metric_definitions.md section 9. overlap_seconds and
+      capacity_seconds are additive: utilisation = sum(overlap_seconds) / sum(capacity_seconds) over the selected
+      slots, recalculated from the summed parts and never averaged; no rate column is stored. Materialised as a table
+      (marts default) because Tableau reads it directly and the join to dim_date is cheaper to do once.
+      Limitations: occupancy is a reference estimate (true occupancy is not computable; imputed check-outs make
+      flagged visits less precise), hourly averages hide peaks inside the hour, and capacity is the maximum safe
+      occupancy, not the physical maximum.
+    config:
+      contract:
+        enforced: true
+    data_tests:
+      - dbt_utils.unique_combination_of_columns:
+          arguments:
+            combination_of_columns: [club_id, slot_start]
+    columns:
+      - name: club_id
+        description: Club the slot belongs to.
+        data_type: string
+        data_tests:
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('stg_club')
+                field: club_id
+      - name: slot_start
+        description: Start of the hour slot, local Lisbon wall-clock time (DATETIME).
+        data_type: datetime
+        data_tests:
+          - not_null
+      - name: slot_date
+        description: Calendar date of the slot, local Lisbon.
+        data_type: date
+        data_tests:
+          - not_null
+      - name: slot_hour
+        description: Hour of day of the slot, 0 to 23.
+        data_type: int64
+        data_tests:
+          - not_null
+      - name: month_start
+        description: First day of the month of slot_date.
+        data_type: date
+        data_tests:
+          - not_null
+      - name: iso_weekday
+        description: ISO weekday of slot_date, 1 (Monday) to 7 (Sunday).
+        data_type: int64
+        data_tests:
+          - not_null
+      - name: overlap_seconds
+        description: Additive. Whole seconds that kept visits overlap the slot; occupancy-hours = overlap_seconds / 3600.
+        data_type: int64
+        data_tests:
+          - not_null
+          - dbt_utils.accepted_range:
+              arguments:
+                min_value: 0
+      - name: capacity_seconds
+        description: Additive. Max safe occupancy x 3600 for the slot (capacity-hours = capacity_seconds / 3600).
+        data_type: int64
+        data_tests:
+          - not_null
+          - dbt_utils.accepted_range:
+              arguments:
+                min_value: 1
+      - name: visits_started
+        description: Number of kept visits whose check-in is in the slot; 0 when none.
+        data_type: int64
+        data_tests:
+          - not_null
+          - dbt_utils.accepted_range:
+              arguments:
+                min_value: 0
+
+  - name: mart_club_month_kpis
+    description: >
+      Grain: one row per club and month (club_id, month_start), from each club's opening month (C01 to C03: 36 months
+      from 2023-01; C04: 16 months from 2024-09) to 2025-12, 124 rows. Implements sections 1 to 5 and 7 to 9 of
+      metric_definitions.md for Tableau. Every measure family is aggregated to club x month on its own and only then
+      joined, so revenue is never joined to visits or member-month rows (section "Double-counting rules"); a month
+      with no activity in a family is 0, except the T12M columns, which are null before 2023-12. Membership, churn and
+      revenue columns use the HOME club; visit and occupancy columns named visited_club_ use the VISITED club. No rate
+      is stored, only numerators and denominators; recompute each ratio from the summed parts, never average a rate
+      (dashboard label of the weekly frequency: "Visitas por sócio por semana — clube de origem").
+      Formulas. Monthly churn rate = churned_members / eligible_members. T12M churn rate = churned_t12m /
+      eligible_avg_t12m (over several clubs, sum both first). First-attempt failure rate = first_attempt_failures /
+      invoices_issued. Recovery rate = recovered_invoices / (first_attempt_failures - provisional_failed_invoices).
+      Visits per member per week, home club = home_club_visits / (home_club_active_member_days / 7), the same figure
+      per club or chain after summing both parts. Utilisation = sum(visited_club_overlap_seconds) /
+      sum(visited_club_capacity_seconds). Non-additive across months: active_members_month_end, mrr_amount, churned_t12m and eligible_avg_t12m (12-month rolling
+      windows). A club whose 12-month window has eligible_avg_t12m = 0 (for example C04 2024-09, before it opened)
+      yields a null T12M rate in Tableau, because the formula divides by zero.
+      new_members, reactivations, unclassified_starts and cancellation_requests are counts, not rates.
+      Materialised as a table (marts default) because Tableau reads it directly and each measure family is aggregated
+      once. Limitations: December 2025 churn is provisional (is_churn_provisional); the T12M columns are null before
+      2023-12 and C04 windows include pre-opening zeros; recognised_revenue covers service months up to 2025-12 only,
+      so revenue of annual lines scheduled in 2026 is outside this mart; occupancy columns are estimates and visits
+      are recorded check-ins, not people present.
+    config:
+      contract:
+        enforced: true
+    data_tests:
+      - dbt_utils.unique_combination_of_columns:
+          arguments:
+            combination_of_columns: [club_id, month_start]
+    columns:
+      - name: club_id
+        description: >
+          Club the row belongs to. Home club for membership and revenue measures; the visited club for the
+          visited_club_ measures.
+        data_type: string
+        data_tests:
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('stg_club')
+                field: club_id
+      - name: month_start
+        description: >
+          First day of the calendar month. Spine: every month from the club's opening month to 2025-12.
+        data_type: date
+        data_tests:
+          - not_null
+      - name: active_members_month_end
+        description: >
+          Home club. Members with an active membership on the last day of the month (section 1). NON-ADDITIVE
+          across months: a stock measure, so sum it across clubs for one month, never across months; use the
+          month-end value of the period you need.
+        data_type: int64
+        data_tests:
+          - not_null
+      - name: new_members
+        description: >
+          Home club. Members whose first ever membership starts in the month (section 2). Additive across months
+          and clubs.
+        data_type: int64
+        data_tests:
+          - not_null
+      - name: reactivations
+        description: >
+          Home club. Members returning after a gap of more than 30 days (section 2). For a run-in member's first
+          observed start the predecessor is unobservable and ended on 2022-12-31 at the latest, so a start from
+          2023-01-31 counts as a reactivation. Additive across months and clubs.
+        data_type: int64
+        data_tests:
+          - not_null
+      - name: unclassified_starts
+        description: >
+          Home club. Run-in members whose first observed membership starts from 2023-01-01 to 2023-01-30: neither a
+          new member nor a reactivation, because the unobserved predecessor could be within 30 days. Only January
+          2023 can be non-zero. Additive across months and clubs.
+        data_type: int64
+        data_tests:
+          - not_null
+      - name: cancellation_requests
+        description: >
+          Home club. Cancellation requests made in the month, whether or not the member has left yet (section 3).
+          Additive; a count, not a rate.
+        data_type: int64
+        data_tests:
+          - not_null
+      - name: eligible_members
+        description: >
+          Home club. Churn denominator: members active at the start of the month, eligible to churn in it (section
+          4). Additive across clubs; across months it counts member-months, so sum it only to build a rate
+          denominator.
+        data_type: int64
+        data_tests:
+          - not_null
+      - name: churned_members
+        description: >
+          Home club. Eligible members who left in the month (section 4); churned_voluntary +
+          churned_payment_failure. Additive across months and clubs.
+        data_type: int64
+        data_tests:
+          - not_null
+      - name: churned_voluntary
+        description: >
+          Home club. churned_members whose relationship ended voluntarily.
+        data_type: int64
+        data_tests:
+          - not_null
+      - name: churned_payment_failure
+        description: >
+          Home club. churned_members whose relationship ended through payment failure.
+        data_type: int64
+        data_tests:
+          - not_null
+      - name: churned_t12m
+        description: >
+          Home club. Sum of churned_members over the 12 calendar months ending in this month (section 5). Null
+          before 2023-12, when the first full window exists. For C04 (opened 2024-09) the window covers months
+          before it opened as 0, so values before 2025-08 cover fewer than 12 months of operation. Rolling window:
+          additive across clubs, never sum across months.
+        data_type: int64
+      - name: eligible_avg_t12m
+        description: >
+          Home club. Average of the 12 monthly eligible_members over the same window, never rounded (section 5).
+          Null before 2023-12; months before a club opened count as 0, so the divisor is always 12. Rolling
+          window: additive across clubs, never sum across months.
+        data_type: numeric
+      - name: is_churn_provisional
+        description: >
+          True for 2025-12, the data-end month, where retries and relationship gaps are not yet resolved so churn
+          can still change (section 4).
+        data_type: boolean
+        data_tests:
+          - not_null
+      - name: mrr_amount
+        description: >
+          Home club. Monthly recurring revenue at the month end, in EUR (section 7.5). NON-ADDITIVE across months:
+          a stock measure, so use the month-end value, never a sum over months.
+        data_type: numeric
+        data_tests:
+          - not_null
+      - name: recognised_revenue
+        description: >
+          Home club. Revenue recognised for the service month, in EUR (section 7.1, the headline revenue).
+          Additive across months and clubs.
+        data_type: numeric
+        data_tests:
+          - not_null
+      - name: billed_revenue
+        description: >
+          Home club. Sum of the invoices dated in the month, in EUR (section 7.2). Additive.
+        data_type: numeric
+        data_tests:
+          - not_null
+      - name: collected_revenue
+        description: >
+          Home club. Cash collected in the month, in EUR: succeeded charges plus refunds (negative) by attempt
+          date (section 7.3). Additive.
+        data_type: numeric
+        data_tests:
+          - not_null
+      - name: invoices_issued
+        description: >
+          Home club. Invoices dated in the month; denominator of the first-attempt failure rate (section 7.4).
+          Additive.
+        data_type: int64
+        data_tests:
+          - not_null
+      - name: first_attempt_failures
+        description: >
+          Home club. Invoices dated in the month whose first charge attempt failed (section 7.4). Additive.
+        data_type: int64
+        data_tests:
+          - not_null
+      - name: recovered_invoices
+        description: >
+          Home club. Invoices dated in the month whose first attempt failed and a later retry collected (section
+          7.4). Additive.
+        data_type: int64
+        data_tests:
+          - not_null
+      - name: provisional_failed_invoices
+        description: >
+          Home club. Invoices dated in the month whose first attempt failed and whose retries are still pending at
+          the data end; they are billed but belong in no recovery denominator (section 7.4). Additive.
+        data_type: int64
+        data_tests:
+          - not_null
+      - name: written_off_amount
+        description: >
+          Home club. Billed amount of invoices written off in the month (by write-off date), in EUR (section 7.4).
+          Additive.
+        data_type: numeric
+        data_tests:
+          - not_null
+      - name: home_club_visits
+        description: >
+          Home club. Kept visits by members of this home club, wherever they trained, by check-in month (section
+          8). Additive.
+        data_type: int64
+        data_tests:
+          - not_null
+      - name: home_club_active_member_days
+        description: >
+          Home club. Member-days active in the month (section 1); with home_club_visits it gives visits per member
+          per week. Additive across months and clubs.
+        data_type: int64
+        data_tests:
+          - not_null
+      - name: visited_club_visits
+        description: >
+          Visited club. Kept visits made at this club, whatever the visitor's home club, by check-in month
+          (section 8). Additive.
+        data_type: int64
+        data_tests:
+          - not_null
+      - name: visited_club_overlap_seconds
+        description: >
+          Visited club. Seconds that kept visits overlap the club's open hour slots in the month (section 9);
+          occupancy-hours = seconds / 3600. Additive.
+        data_type: int64
+        data_tests:
+          - not_null
+      - name: visited_club_capacity_seconds
+        description: >
+          Visited club. Capacity seconds of the club's open hour slots in the month (section 9). Additive.
+        data_type: int64
+        data_tests:
+          - not_null
+
+  - name: mart_cohort_retention
+    description: >
+      Grain: one row per cohort, home club and cohort age (cohort_label, home_club_id, cohort_age). Implements the
+      cohort retention rules of metric_definitions.md section 6, counted from fct_member_month at the HOME club.
+      Retention = retained_members / cohort_size, recomputed from the summed parts when cells are combined; no rate
+      is stored. Cells exist only where member-month rows exist, so ages after the data end are absent (null in
+      Tableau), while a cell inside the period with nobody retained is present with 0. The pre-2023 run-in bucket is
+      included and flagged by is_pre_2023_bucket; filter is_pre_2023_bucket = false for the retention curve (the
+      Tableau data source must apply this filter).
+      Materialised as a table (marts default) because Tableau reads it directly and the counts are computed once from
+      fct_member_month. Limitations: the pre-2023 bucket holds survivors only and is biased upwards (present in the
+      mart, flagged by is_pre_2023_bucket; filter it out of the retention curve); December 2025 cells are provisional; late-2025 cohorts have few ages and
+      C04 cohorts start in 2024-09.
+    config:
+      contract:
+        enforced: true
+    data_tests:
+      - dbt_utils.unique_combination_of_columns:
+          arguments:
+            combination_of_columns: [cohort_label, home_club_id, cohort_age]
+    columns:
+      - name: cohort_label
+        description: >
+          Cohort of the members: the first-membership month as YYYY-MM, or pre-2023 for the run-in members who
+          joined before the data starts.
+        data_type: string
+        data_tests:
+          - not_null
+      - name: cohort_month
+        description: >
+          First day of the cohort month (home-club members who first joined in it). Null for the pre-2023 bucket.
+        data_type: date
+      - name: cohort_age
+        description: >
+          Months since the cohort month; 0 is the cohort month. For the pre-2023 bucket it counts months since
+          2023-01, the first observed month, not since the members' real first join, so the bucket is not
+          comparable with real cohorts.
+        data_type: int64
+        data_tests:
+          - not_null
+      - name: home_club_id
+        description: >
+          Home club of the cohort members.
+        data_type: string
+        data_tests:
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('stg_club')
+                field: club_id
+      - name: cohort_size
+        description: >
+          Distinct members of the cohort at this home club; the retention denominator, constant across ages.
+        data_type: int64
+        data_tests:
+          - not_null
+      - name: retained_members
+        description: >
+          Members of the cohort still retained at this age (section 6); the numerator. 0 is a real value: the cell
+          is inside the period and nobody was retained.
+        data_type: int64
+        data_tests:
+          - not_null
+      - name: is_provisional
+        description: >
+          True when any member-month of the cell is provisional: in practice every cell at December 2025, where
+          unresolved gaps can still be closed by later data.
+        data_type: boolean
+        data_tests:
+          - not_null
+      - name: is_pre_2023_bucket
+        description: >
+          True for the pre-2023 run-in bucket. Present in the mart; filter is_pre_2023_bucket = false for the retention curve, as a Tableau
+          data-source filter: these members are survivors of earlier years, so their curve is biased upwards. Keep the
+          column to inspect the bucket.
+        data_type: boolean
+        data_tests:
+          - not_null
+
+  - name: mart_churn_drivers
+    description: >
+      Grain: one row per home club, month, tenure band, plan, recent-attendance band and run-in flag (club_id,
+      month_start, tenure_band, plan_id, attendance_band, is_run_in), for eligible member-months from 2023-01 to
+      2025-12; combinations with no eligible member have no row. Implements the churn rate by driver of
+      metric_definitions.md section 5a: churn rate = churned_members / eligible_members, recomputed from the summed
+      counts of the selected cells and never averaged; no rate is stored. Every count is additive across every
+      dimension, and the cells of a club and month add up to mart_club_month_kpis. Bands are measured on the last day
+      of the previous month. Materialised as a table (marts default) because the Tableau export reads it directly.
+      Limitations: the tenure of run-in members is a lower bound (is_run_in flags them); attendance_band is unknown
+      in 2023-01, so attendance views start in 2023-02; December 2025 is provisional. The generator builds in higher
+      churn in tenure months 1-3 and with low engagement and lower churn on the annual plan, so these cuts measure
+      built-in effects and are not discoveries.
+    config:
+      contract:
+        enforced: true
+    data_tests:
+      - dbt_utils.unique_combination_of_columns:
+          arguments:
+            combination_of_columns: [club_id, month_start, tenure_band, plan_id, attendance_band, is_run_in]
+    columns:
+      - name: club_id
+        description: Home club of the members.
+        data_type: string
+        data_tests:
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('stg_club')
+                field: club_id
+      - name: month_start
+        description: First day of the churn month.
+        data_type: date
+        data_tests:
+          - not_null
+      - name: tenure_band
+        description: Tenure months of the continuous relationship, 1-3, 4-12 or 13+.
+        data_type: string
+        data_tests:
+          - not_null
+          - accepted_values:
+              arguments:
+                values: ["1-3", "4-12", "13+"]
+      - name: plan_id
+        description: Plan of the membership active on the last day of the previous month.
+        data_type: string
+        data_tests:
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('dim_plan')
+                field: plan_id
+      - name: attendance_band
+        description: >
+          Kept visits in the 30 days ending on the last day of the previous month: low (fewer than 3), regular (3 or
+          more) or unknown (2023-01 only).
+        data_type: string
+        data_tests:
+          - not_null
+          - accepted_values:
+              arguments:
+                values: [low, regular, unknown]
+      - name: is_run_in
+        description: True for members who joined before 2023, whose tenure is a lower bound.
+        data_type: boolean
+        data_tests:
+          - not_null
+      - name: eligible_members
+        description: Additive. Eligible members (section 4); the churn denominator.
+        data_type: int64
+        data_tests:
+          - not_null
+          - dbt_utils.accepted_range:
+              arguments:
+                min_value: 1
+      - name: churned_members
+        description: Additive. Eligible members who churned in the month; the numerator.
+        data_type: int64
+        data_tests:
+          - not_null
+          - dbt_utils.accepted_range:
+              arguments:
+                min_value: 0
+      - name: churned_voluntary
+        description: Additive. Churned members with a voluntary end.
+        data_type: int64
+        data_tests:
+          - not_null
+          - dbt_utils.accepted_range:
+              arguments:
+                min_value: 0
+      - name: churned_payment_failure
+        description: Additive. Churned members with a payment-failure end.
+        data_type: int64
+        data_tests:
+          - not_null
+          - dbt_utils.accepted_range:
+              arguments:
+                min_value: 0
+      - name: is_churn_provisional
+        description: True for 2025-12, where later data could still turn a churn into a continuation.
+        data_type: boolean
+        data_tests:
+          - not_null
+
+unit_tests:
+  - name: retention_cell_after_data_end_is_absent
+    description: >
+      Cohort 2025-11 (members A and D) has member-months to 2025-12 only: its age-0 cell and its provisional age-1 cell
+      at December 2025 exist and nothing beyond. D has no row at age 1, so cohort_size must stay 2 (distinct members of
+      the cohort, not the rows of the cell) while retained_members drops from 2 to 1. Cohort 2025-08 (members B and C, both gone after the first month) has a
+      mid-period cell at age 1 with nobody retained, which must be present with 0, not absent. The expected rows are
+      the complete output, so any cell after the data end would fail the test.
+    model: mart_cohort_retention
+    given:
+      - input: ref('fct_member_month')
+        rows:
+          - {member_id: A, home_club_id: C01, month_start: "2025-11-01", cohort_label: "2025-11", cohort_age: 0, is_retained: true, is_provisional: false}
+          - {member_id: A, home_club_id: C01, month_start: "2025-12-01", cohort_label: "2025-11", cohort_age: 1, is_retained: true, is_provisional: true}
+          - {member_id: D, home_club_id: C01, month_start: "2025-11-01", cohort_label: "2025-11", cohort_age: 0, is_retained: true, is_provisional: false}
+          - {member_id: B, home_club_id: C01, month_start: "2025-08-01", cohort_label: "2025-08", cohort_age: 0, is_retained: true, is_provisional: false}
+          - {member_id: B, home_club_id: C01, month_start: "2025-09-01", cohort_label: "2025-08", cohort_age: 1, is_retained: false, is_provisional: false}
+          - {member_id: B, home_club_id: C01, month_start: "2025-10-01", cohort_label: "2025-08", cohort_age: 2, is_retained: false, is_provisional: false}
+          - {member_id: B, home_club_id: C01, month_start: "2025-11-01", cohort_label: "2025-08", cohort_age: 3, is_retained: false, is_provisional: false}
+          - {member_id: B, home_club_id: C01, month_start: "2025-12-01", cohort_label: "2025-08", cohort_age: 4, is_retained: false, is_provisional: true}
+          - {member_id: C, home_club_id: C01, month_start: "2025-08-01", cohort_label: "2025-08", cohort_age: 0, is_retained: true, is_provisional: false}
+          - {member_id: C, home_club_id: C01, month_start: "2025-09-01", cohort_label: "2025-08", cohort_age: 1, is_retained: false, is_provisional: false}
+          - {member_id: C, home_club_id: C01, month_start: "2025-10-01", cohort_label: "2025-08", cohort_age: 2, is_retained: false, is_provisional: false}
+          - {member_id: C, home_club_id: C01, month_start: "2025-11-01", cohort_label: "2025-08", cohort_age: 3, is_retained: false, is_provisional: false}
+          - {member_id: C, home_club_id: C01, month_start: "2025-12-01", cohort_label: "2025-08", cohort_age: 4, is_retained: false, is_provisional: true}
+    expect:
+      rows:
+        - {cohort_label: "2025-11", cohort_month: "2025-11-01", cohort_age: 0, home_club_id: C01, cohort_size: 2, retained_members: 2, is_provisional: false, is_pre_2023_bucket: false}
+        - {cohort_label: "2025-11", cohort_month: "2025-11-01", cohort_age: 1, home_club_id: C01, cohort_size: 2, retained_members: 1, is_provisional: true, is_pre_2023_bucket: false}
+        - {cohort_label: "2025-08", cohort_month: "2025-08-01", cohort_age: 0, home_club_id: C01, cohort_size: 2, retained_members: 2, is_provisional: false, is_pre_2023_bucket: false}
+        - {cohort_label: "2025-08", cohort_month: "2025-08-01", cohort_age: 1, home_club_id: C01, cohort_size: 2, retained_members: 0, is_provisional: false, is_pre_2023_bucket: false}
+        - {cohort_label: "2025-08", cohort_month: "2025-08-01", cohort_age: 2, home_club_id: C01, cohort_size: 2, retained_members: 0, is_provisional: false, is_pre_2023_bucket: false}
+        - {cohort_label: "2025-08", cohort_month: "2025-08-01", cohort_age: 3, home_club_id: C01, cohort_size: 2, retained_members: 0, is_provisional: false, is_pre_2023_bucket: false}
+        - {cohort_label: "2025-08", cohort_month: "2025-08-01", cohort_age: 4, home_club_id: C01, cohort_size: 2, retained_members: 0, is_provisional: true, is_pre_2023_bucket: false}
+  - name: pre_2023_bucket_is_flagged_and_aged_from_january_2023
+    description: >
+      A run-in member (cohort_label pre-2023, no cohort_age in fct_member_month) is observed from 2023-01. The bucket
+      cells carry is_pre_2023_bucket = true, a null cohort_month and a cohort_age counted in months from 2023-01, so
+      age 0 is January 2023, the first observed month, not the members' real first-join month.
+    model: mart_cohort_retention
+    given:
+      - input: ref('fct_member_month')
+        rows:
+          - {member_id: R, home_club_id: C01, month_start: "2023-01-01", cohort_label: "pre-2023", cohort_age: null, is_retained: true, is_provisional: false}
+          - {member_id: R, home_club_id: C01, month_start: "2023-02-01", cohort_label: "pre-2023", cohort_age: null, is_retained: true, is_provisional: false}
+          - {member_id: R, home_club_id: C01, month_start: "2023-03-01", cohort_label: "pre-2023", cohort_age: null, is_retained: false, is_provisional: false}
+    expect:
+      rows:
+        - {cohort_label: "pre-2023", cohort_month: null, cohort_age: 0, home_club_id: C01, cohort_size: 1, retained_members: 1, is_provisional: false, is_pre_2023_bucket: true}
+        - {cohort_label: "pre-2023", cohort_month: null, cohort_age: 1, home_club_id: C01, cohort_size: 1, retained_members: 1, is_provisional: false, is_pre_2023_bucket: true}
+        - {cohort_label: "pre-2023", cohort_month: null, cohort_age: 2, home_club_id: C01, cohort_size: 1, retained_members: 0, is_provisional: false, is_pre_2023_bucket: true}

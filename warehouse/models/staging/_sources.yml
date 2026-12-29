@@ -1,0 +1,319 @@
+version: 2
+
+sources:
+  - name: raw
+    description: >
+      Synthetic FitFlow source tables as loaded into the raw dataset (typed copy of the nine Parquet files).
+      All data describes a fictional gym chain.
+    schema: fitflow_raw
+    tables:
+      - name: club
+        description: "One row per club (4 rows). Raw, synthetic: loaded from data/raw/club.parquet by scripts/load_bigquery.py."
+        columns:
+          - name: club_id
+            description: "Club identifier (C01 to C04)."
+            data_tests:
+              - unique
+              - not_null
+          - name: club_name
+            description: "Club display name."
+            data_tests:
+              - not_null
+          - name: club_format
+            description: "flagship, standard or compact; selects the opening-hours pattern."
+            data_tests:
+              - not_null
+              - accepted_values:
+                  arguments:
+                    values: ["flagship", "standard", "compact"]
+          - name: open_date
+            description: "Date the club opened. No club closes during the data period."
+            data_tests:
+              - not_null
+          - name: max_safe_occupancy
+            description: "Maximum safe occupancy of the club, in people (not the physical maximum)."
+            data_tests:
+              - not_null
+      - name: plan
+        description: "One row per plan (4 rows). Raw, synthetic: loaded from data/raw/plan.parquet by scripts/load_bigquery.py."
+        columns:
+          - name: plan_id
+            description: "Plan identifier (P01 to P04)."
+            data_tests:
+              - unique
+              - not_null
+          - name: plan_name
+            description: "Plan display name (Monthly Standard, Monthly Off-peak, Annual Prepaid, Premium)."
+            data_tests:
+              - not_null
+          - name: billing_period
+            description: "monthly or annual; the annual plan is paid upfront."
+            data_tests:
+              - not_null
+              - accepted_values:
+                  arguments:
+                    values: ["monthly", "annual"]
+          - name: access_scope
+            description: "home_club, or all_clubs for the plan that may enter every open club."
+            data_tests:
+              - not_null
+              - accepted_values:
+                  arguments:
+                    values: ["home_club", "all_clubs"]
+          - name: off_peak_only
+            description: "True when access is limited to the off-peak window (weekdays 10:00 to 16:00 and weekends)."
+            data_tests:
+              - not_null
+          - name: base_price
+            description: "Base list price in EUR; equals the 2023-2024 list price. The price history is in plan_price."
+            data_tests:
+              - not_null
+      - name: plan_price
+        description: "One row per plan and price validity period (8 rows). Raw, synthetic: loaded from data/raw/plan_price.parquet."
+        columns:
+          - name: plan_id
+            description: "Plan the price applies to."
+            data_tests:
+              - not_null
+              - relationships:
+                  arguments:
+                    to: source('raw', 'plan')
+                    field: plan_id
+          - name: valid_from
+            description: "First day the list price applies."
+            data_tests:
+              - not_null
+          - name: valid_to
+            description: "Last day the list price applies (inclusive); null while the price is current."
+          - name: list_price
+            description: "List price in EUR for the validity period. The price actually charged is on the invoice line."
+            data_tests:
+              - not_null
+      - name: member
+        description: "One row per member (30,546 rows). Raw, synthetic: loaded from data/raw/member.parquet."
+        columns:
+          - name: member_id
+            description: "Surrogate member identifier; no names or contact details."
+            data_tests:
+              - unique
+              - not_null
+          - name: home_club_id
+            description: "Home club, set at first sign-up and never changed."
+            data_tests:
+              - not_null
+              - relationships:
+                  arguments:
+                    to: source('raw', 'club')
+                    field: club_id
+          - name: age_band
+            description: "Age band at sign-up: 18-24, 25-34, 35-44, 45-54 or 55+."
+            data_tests:
+              - not_null
+              - accepted_values:
+                  arguments:
+                    values: ["18-24", "25-34", "35-44", "45-54", "55+"]
+          - name: gender
+            description: "female, male or undisclosed."
+            data_tests:
+              - not_null
+              - accepted_values:
+                  arguments:
+                    values: ["female", "male", "undisclosed"]
+          - name: acquisition_channel
+            description: "How the member joined: online, walk_in, referral or corporate."
+            data_tests:
+              - not_null
+              - accepted_values:
+                  arguments:
+                    values: ["online", "walk_in", "referral", "corporate"]
+          - name: first_join_date
+            description: "Date of the member's first ever membership; before 2023-01-01 for run-in members."
+            data_tests:
+              - not_null
+      - name: membership
+        description: "One row per membership, one continuous contract on one plan (33,618 rows). Raw, synthetic: loaded from data/raw/membership.parquet."
+        columns:
+          - name: membership_id
+            description: "Identifier of one continuous contract on one plan."
+            data_tests:
+              - unique
+              - not_null
+          - name: member_id
+            description: "Member who holds the membership."
+            data_tests:
+              - not_null
+              - relationships:
+                  arguments:
+                    to: source('raw', 'member')
+                    field: member_id
+          - name: plan_id
+            description: "Plan of the membership."
+            data_tests:
+              - not_null
+              - relationships:
+                  arguments:
+                    to: source('raw', 'plan')
+                    field: plan_id
+          - name: start_date
+            description: "First day of the membership."
+            data_tests:
+              - not_null
+          - name: cancel_requested_date
+            description: "Date the cancellation was requested (intent to leave, metric_definitions.md section 3); null when none."
+          - name: end_date
+            description: "Last day of the membership, inclusive; null while the membership is open."
+          - name: end_reason
+            description: "voluntary, payment_failure or plan_change; null while the membership is open."
+            data_tests:
+              - accepted_values:
+                  arguments:
+                    values: ["voluntary", "payment_failure", "plan_change"]
+      - name: invoice
+        description: "One row per invoice (298,735 rows). Raw, synthetic: loaded from data/raw/invoice.parquet."
+        columns:
+          - name: invoice_id
+            description: "Invoice identifier."
+            data_tests:
+              - unique
+              - not_null
+          - name: member_id
+            description: "Member the invoice is issued to."
+            data_tests:
+              - not_null
+              - relationships:
+                  arguments:
+                    to: source('raw', 'member')
+                    field: member_id
+          - name: membership_id
+            description: "Membership the invoice belongs to."
+            data_tests:
+              - not_null
+              - relationships:
+                  arguments:
+                    to: source('raw', 'membership')
+                    field: membership_id
+          - name: invoice_date
+            description: "Date the invoice is issued (the date of billed revenue, section 7.2)."
+            data_tests:
+              - not_null
+      - name: invoice_line
+        description: "One row per invoice line (319,268 rows). Raw, synthetic: loaded from data/raw/invoice_line.parquet."
+        columns:
+          - name: invoice_line_id
+            description: "Invoice line identifier."
+            data_tests:
+              - unique
+              - not_null
+          - name: invoice_id
+            description: "Invoice the line belongs to."
+            data_tests:
+              - not_null
+              - relationships:
+                  arguments:
+                    to: source('raw', 'invoice')
+                    field: invoice_id
+          - name: product_type
+            description: "joining_fee or subscription."
+            data_tests:
+              - not_null
+              - accepted_values:
+                  arguments:
+                    values: ["joining_fee", "subscription"]
+          - name: amount
+            description: "Line amount in EUR, the price actually charged."
+            data_tests:
+              - not_null
+          - name: period_start
+            description: "Start of the service period of the line."
+            data_tests:
+              - not_null
+          - name: period_end
+            description: "End of the service period of the line (annual lines can end in 2026)."
+            data_tests:
+              - not_null
+      - name: payment
+        description: "One row per payment event, a charge attempt or a refund (314,090 rows). Raw, synthetic: loaded from data/raw/payment.parquet."
+        columns:
+          - name: payment_id
+            description: "Payment event identifier."
+            data_tests:
+              - unique
+              - not_null
+          - name: invoice_id
+            description: "Invoice the payment event belongs to."
+            data_tests:
+              - not_null
+              - relationships:
+                  arguments:
+                    to: source('raw', 'invoice')
+                    field: invoice_id
+          - name: invoice_line_id
+            description: "Invoice line a refund relates to; null on charges."
+            data_tests:
+              - relationships:
+                  arguments:
+                    to: source('raw', 'invoice_line')
+                    field: invoice_line_id
+          - name: attempt_number
+            description: "Number of the charge attempt (up to three per invoice)."
+            data_tests:
+              - not_null
+          - name: attempt_date
+            description: "Date of the attempt or of the refund."
+            data_tests:
+              - not_null
+          - name: payment_method
+            description: "direct_debit, card or mb_way."
+            data_tests:
+              - not_null
+              - accepted_values:
+                  arguments:
+                    values: ["direct_debit", "card", "mb_way"]
+          - name: payment_type
+            description: "charge or refund."
+            data_tests:
+              - not_null
+              - accepted_values:
+                  arguments:
+                    values: ["charge", "refund"]
+          - name: status
+            description: "succeeded or failed."
+            data_tests:
+              - not_null
+              - accepted_values:
+                  arguments:
+                    values: ["succeeded", "failed"]
+          - name: amount
+            description: "Amount in EUR: 0 on a failed charge, positive on a succeeded charge, negative on a refund."
+            data_tests:
+              - not_null
+      - name: visit
+        description: "One row per recorded check-in scan, duplicates included (3,404,318 rows). Raw, synthetic: loaded from data/raw/visit.parquet."
+        columns:
+          - name: visit_id
+            description: "Identifier of one raw check-in scan, duplicates included."
+            data_tests:
+              - unique
+              - not_null
+          - name: member_id
+            description: "Member who scanned."
+            data_tests:
+              - not_null
+              - relationships:
+                  arguments:
+                    to: source('raw', 'member')
+                    field: member_id
+          - name: club_id
+            description: "Club where the scan happened (the club visited, not necessarily the home club)."
+            data_tests:
+              - not_null
+              - relationships:
+                  arguments:
+                    to: source('raw', 'club')
+                    field: club_id
+          - name: check_in_at
+            description: "Check-in, local Lisbon wall-clock time (DATETIME)."
+            data_tests:
+              - not_null
+          - name: check_out_at
+            description: "Check-out as scanned, local Lisbon wall-clock time; null when the member did not scan out."

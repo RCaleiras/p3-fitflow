@@ -1,0 +1,147 @@
+version: 2
+
+seeds:
+  - name: calendar_public_holidays
+    description: >
+      Grain: one row per national public holiday date (holiday_date). Generated from config/generator.yaml by
+      scripts/build_calendar_seeds.py; never edited by hand. Holidays use weekend opening hours.
+    config:
+      column_types:
+        holiday_date: date
+    columns:
+      - name: holiday_date
+        description: Calendar date of the national public holiday.
+        data_tests:
+          - unique
+          - not_null
+  - name: calendar_closed_days
+    description: >
+      Grain: one row per fixed annual closure day (month, day). Generated from config/generator.yaml by
+      scripts/build_calendar_seeds.py; never edited by hand. A closure day wins over a holiday: all clubs are closed.
+    config:
+      column_types:
+        month: int64
+        day: int64
+    data_tests:
+      - dbt_utils.unique_combination_of_columns:
+          arguments:
+            combination_of_columns: [month, day]
+    columns:
+      - name: month
+        description: Month number of the closure day (1-12).
+        data_tests:
+          - not_null
+      - name: day
+        description: Day of month of the closure day.
+        data_tests:
+          - not_null
+  - name: calendar_opening_hours
+    description: >
+      Grain: one row per club format and day type (club_format, day_type). Generated from config/generator.yaml by
+      scripts/build_calendar_seeds.py; never edited by hand. Opening is [open_time, close_time) in local wall-clock time.
+    config:
+      column_types:
+        club_format: string
+        day_type: string
+        open_time: time
+        close_time: time
+    data_tests:
+      - dbt_utils.unique_combination_of_columns:
+          arguments:
+            combination_of_columns: [club_format, day_type]
+    columns:
+      - name: club_format
+        description: Club format, matching stg_club.club_format.
+        data_tests:
+          - not_null
+          - accepted_values:
+              arguments:
+                values: [compact, flagship, standard]
+      - name: day_type
+        description: weekday, or weekend for Saturday, Sunday and public holidays.
+        data_tests:
+          - not_null
+          - accepted_values:
+              arguments:
+                values: [weekday, weekend]
+      - name: open_time
+        description: Opening time (inclusive).
+        data_tests:
+          - not_null
+      - name: close_time
+        description: Closing time (exclusive).
+        data_tests:
+          - not_null
+  - name: calendar_off_peak_window
+    description: >
+      Grain: one row per off-peak window. Generated from config/generator.yaml by scripts/build_calendar_seeds.py;
+      never edited by hand.
+    config:
+      column_types:
+        start_time: time
+        end_time: time
+    columns:
+      - name: start_time
+        description: Start of the off-peak window (inclusive).
+        data_tests:
+          - not_null
+      - name: end_time
+        description: End of the off-peak window (exclusive).
+        data_tests:
+          - not_null
+  - name: g3_expected
+    description: >
+      Grain: one row per published value of the G3 validation report (metric, scope). Values are copied from
+      docs/validation/g3_report.md, the report of the configuration identified by config_sha256; recon_g3 compares
+      them with the warehouse. A peak slot is published as one row per club with value 1 and
+      the slot in period: the row passes when that slot is among those sharing the club's maximum occupancy.
+    config:
+      column_types:
+        config_sha256: string
+        metric: string
+        scope: string
+        period: string
+        published_value: numeric
+        unit: string
+        comparison: string
+        published_decimals: int64
+    data_tests:
+      - dbt_utils.unique_combination_of_columns:
+          arguments:
+            combination_of_columns: [metric, scope]
+    columns:
+      - name: config_sha256
+        description: sha256 of config/generator.yaml named in the G3 report.
+        data_tests:
+          - not_null
+      - name: metric
+        description: Metric name; row_count_<table> for the nine raw table row counts.
+        data_tests:
+          - not_null
+      - name: scope
+        description: chain, or the club_id the value is published for.
+        data_tests:
+          - not_null
+      - name: period
+        description: all, a month range such as 2023-01..2025-11, or the published slot (YYYY-MM-DD HH:MM) for peak_slot.
+        data_tests:
+          - not_null
+      - name: published_value
+        description: Value as published in the G3 report, exact in NUMERIC.
+        data_tests:
+          - not_null
+      - name: unit
+        description: Unit of the published value.
+        data_tests:
+          - not_null
+      - name: comparison
+        description: exact, or half_unit (within half a unit of the last published decimal).
+        data_tests:
+          - not_null
+          - accepted_values:
+              arguments:
+                values: [exact, half_unit]
+      - name: published_decimals
+        description: Decimals of the published value; 0 for counts.
+        data_tests:
+          - not_null

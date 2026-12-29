@@ -1,0 +1,31 @@
+[sqlfluff]
+dialect = bigquery
+templater = jinja
+max_line_length = 120
+exclude_rules = ST07
+
+[sqlfluff:indentation]
+tab_space_size = 4
+
+[sqlfluff:rules:capitalisation.keywords]
+capitalisation_policy = lower
+
+[sqlfluff:rules:capitalisation.functions]
+extended_capitalisation_policy = lower
+
+[sqlfluff:rules:capitalisation.literals]
+capitalisation_policy = lower
+
+[sqlfluff:rules:capitalisation.types]
+extended_capitalisation_policy = lower
+
+[sqlfluff:templater:jinja]
+# Relative to this file's folder (warehouse/); resolved against the config location.
+load_macros_from_path = macros
+apply_dbt_builtins = True
+
+# dbt_utils.<macro>() calls are rendered by the stand-in package in sqlfluff_lib/ (lint only).
+library_path = sqlfluff_lib
+
+[sqlfluff:templater:jinja:context]
+target = {"schema": "fitflow_dev", "name": "ci", "type": "bigquery"}

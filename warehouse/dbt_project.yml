@@ -1,0 +1,33 @@
+name: fitflow
+version: "1.0.0"
+config-version: 2
+profile: fitflow
+
+model-paths: ["models"]
+seed-paths: ["seeds"]
+test-paths: ["tests"]
+macro-paths: ["macros"]
+clean-targets: ["target", "dbt_packages"]
+
+vars:
+  calendar_start: "2023-01-01"
+  calendar_end: "2025-12-31"
+
+models:
+  fitflow:
+    staging:
+      +materialized: view
+      +schema: staging
+    intermediate:
+      +materialized: view
+      +schema: intermediate
+    marts:
+      +materialized: table
+      +schema: marts
+    reconciliation:
+      +materialized: view
+      +schema: reconciliation
+
+seeds:
+  fitflow:
+    +schema: staging

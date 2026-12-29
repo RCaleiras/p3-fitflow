@@ -1,0 +1,618 @@
+version: 2
+
+models:
+  - name: int_invoice__lines_agg
+    description: >
+      Grain: one row per invoice (every invoice that has lines). Sums the invoice lines on their own, before any join
+      with payments, so a multi-line invoice is never multiplied by its payment attempts. billed_amount is the sum of
+      all lines (metric_definitions.md section 7.2); subscription_amount and joining_fee_amount split it by
+      product_type and are 0, not null, when the invoice has no line of that type. Materialised as a view
+      (intermediates default): a cheap aggregation read by int_invoice__outcomes alone.
+      Limitations: none beyond the synthetic data.
+    columns:
+      - name: invoice_id
+        description: "Invoice identifier."
+        data_tests:
+          - unique
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('stg_invoice')
+                field: invoice_id
+      - name: billed_amount
+        description: Sum of the invoice line amounts.
+        data_tests:
+          - not_null
+      - name: subscription_amount
+        description: Sum of the subscription lines; 0 when the invoice has none.
+        data_tests:
+          - not_null
+      - name: joining_fee_amount
+        description: Sum of the joining_fee lines; 0 when the invoice has none.
+        data_tests:
+          - not_null
+
+  - name: int_invoice__payments_agg
+    description: >
+      Grain: one row per invoice that has at least one payment row. Aggregates the payments on their own, before any
+      join with lines (metric_definitions.md sections 7.3 and 7.4). Charge columns look at charges only:
+      charge_attempts counts the charges; first_attempt_status and first_attempt_method come from attempt 1;
+      first_failure_date and last_failed_attempt_date are the earliest and latest failed charge dates;
+      collected_amount, collection_date and collecting_attempt_number come from the succeeded charge
+      (collected_amount is 0 when none). Refund columns: refunded_amount is the POSITIVE magnitude of the refunds
+      (raw refund amounts are negative, so the sign is flipped here; 0 when none) and refund_date is the latest refund
+      date (null when none). Materialised as a view (intermediates default): a cheap aggregation read by
+      int_invoice__outcomes alone.
+      Limitations: when an invoice has several refunds, refund_date is the latest one and refunded_amount their sum;
+      an invoice without any payment row has no row here.
+    columns:
+      - name: invoice_id
+        description: "Invoice identifier."
+        data_tests:
+          - unique
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('stg_invoice')
+                field: invoice_id
+      - name: charge_attempts
+        description: Number of charge attempts (1 to 3).
+        data_tests:
+          - not_null
+      - name: first_attempt_status
+        description: Status (succeeded or failed) of attempt 1.
+      - name: first_attempt_method
+        description: Payment method of attempt 1.
+      - name: first_failure_date
+        description: Date of the earliest failed charge; null when no charge failed.
+      - name: collected_amount
+        description: Sum of the succeeded charges; 0 when none succeeded.
+        data_tests:
+          - not_null
+      - name: collection_date
+        description: Date of the succeeded charge; null when none succeeded.
+      - name: collecting_attempt_number
+        description: Attempt number of the succeeded charge; null when none succeeded.
+      - name: last_failed_attempt_date
+        description: Date of the latest failed charge; null when no charge failed.
+      - name: refunded_amount
+        description: Positive magnitude of the refunds (sign flipped from the negative raw amounts); 0 when none.
+        data_tests:
+          - not_null
+      - name: refund_date
+        description: Date of the latest refund; null when none.
+
+  - name: int_invoice__outcomes
+    description: >
+      Grain: one row per invoice (every stg_invoice invoice, run-in invoices from 2022 included). Holds each billing
+      rule in one place (metric_definitions.md sections 7.1 to 7.4). collection_outcome is collected when a
+      charge succeeded; written_off when three charges failed and the invoice's membership ends with payment_failure;
+      otherwise provisional (retries still pending at the data end, or a terminal failure after the data end), which is
+      billed but neither recognised nor written off and stays outside the recovery-rate denominator.
+      is_first_attempt_failed and is_recovered (collected after a first-attempt failure, on recovered_on_attempt) are
+      separate attributes; a collected invoice can also carry a refund (refunded_amount, a positive magnitude, and
+      refund_date). payment_method is that of the first attempt. Materialised as a view (intermediates default):
+      read by fct_invoices alone.
+      Limitations: an invoice issued late in 2025 whose retries are still pending at the data end is provisional, so
+      it is billed but not yet recognised or written off; the written-off rule depends on the membership ending with
+      payment_failure.
+    columns:
+      - name: invoice_id
+        description: "Invoice identifier."
+        data_tests:
+          - unique
+          - not_null
+      - name: billed_amount
+        description: "Sum of the invoice lines (section 7.2)."
+        data_tests:
+          - not_null
+      - name: member_id
+        description: "Member the invoice is issued to."
+      - name: membership_id
+        description: "Membership the invoice belongs to."
+      - name: invoice_date
+        description: "Date the invoice is issued (billed revenue date)."
+      - name: collection_outcome
+        description: "collected, written_off or provisional."
+      - name: is_first_attempt_failed
+        description: "True when the first charge attempt failed."
+      - name: is_recovered
+        description: "Collected after a failed first attempt."
+      - name: recovered_on_attempt
+        description: "Attempt number that collected a recovered invoice; null otherwise."
+      - name: payment_method
+        description: "Payment method of the first attempt."
+      - name: first_failure_date
+        description: "Date of the earliest failed charge; null when no charge failed."
+      - name: collection_date
+        description: "Date of the succeeded charge; null when none succeeded."
+      - name: written_off_date
+        description: "Date of the last failed attempt of a written-off invoice; null otherwise."
+      - name: refunded_amount
+        description: "Positive magnitude of the refunds on the invoice; 0 when none."
+      - name: refund_date
+        description: "Date of the latest refund; null when none."
+
+  - name: int_revenue__recognition_schedule
+    description: >
+      Grain: one row per invoice line and service month, full history (2026 months of annual lines stay; the dashboard
+      period is a filter in the aggregates). Holds the revenue recognition rules of metric_definitions.md section 7.1
+      and the refund rule (a refunded line nets to zero) in one place. Subscription lines are spread over the calendar months of
+      their service period by days, each month floored to the cent, and the last service month takes the remainder so
+      the line conserves to the cent. A joining fee is recognised in full in the membership start month. Lines of
+      written-off or provisional invoices produce no rows. A refunded subscription line keeps its scheduled months
+      before the refund month, loses the rest, and gets one refund_reversal row in the month of the effective refund
+      date equal to minus the kept months (0 when the refund falls in the first service month); its joining fee is
+      untouched. Materialised as a view (intermediates default): the rules live here and fct_revenue_recognised is the
+      reused table.
+      Limitations: keeps service months in 2026 (annual lines issued in 2025), so its total over history is higher
+      than any figure limited to the data period; each month is floored to the cent and the last month takes the
+      remainder.
+    columns:
+      - name: invoice_line_id
+        description: "Invoice line being recognised."
+        data_tests:
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('stg_invoice_line')
+                field: invoice_line_id
+      - name: invoice_id
+        description: "Invoice the line belongs to."
+        data_tests:
+          - not_null
+      - name: member_id
+        description: "Member the invoice is issued to."
+        data_tests:
+          - not_null
+      - name: home_club_id
+        description: "The member's home club, the revenue attribution (section 0)."
+        data_tests:
+          - not_null
+      - name: product_type
+        description: "joining_fee or subscription."
+        data_tests:
+          - not_null
+      - name: service_month
+        description: First day of the service month; the refund month for a refund_reversal row.
+        data_tests:
+          - not_null
+      - name: recognised_amount
+        description: Recognised revenue of the line in the month (negative for a refund_reversal).
+        data_tests:
+          - not_null
+      - name: recognition_kind
+        description: schedule or refund_reversal.
+        data_tests:
+          - not_null
+          - accepted_values:
+              arguments:
+                values: [schedule, refund_reversal]
+
+unit_tests:
+  - name: recovered_on_day_7
+    description: >
+      An invoice whose first attempt failed and whose second attempt (7 days later) succeeded is collected and
+      recovered on attempt 2, with the first failure and the collection dates kept; the first-attempt method is the
+      invoice's method.
+    model: int_invoice__outcomes
+    given:
+      - input: ref('stg_invoice')
+        rows:
+          - {invoice_id: I1, member_id: M1, membership_id: A, invoice_date: "2024-03-01"}
+      - input: ref('int_invoice__lines_agg')
+        rows:
+          - {invoice_id: I1, billed_amount: 30, subscription_amount: 30, joining_fee_amount: 0}
+      - input: ref('int_invoice__payments_agg')
+        rows:
+          - {invoice_id: I1, charge_attempts: 2, first_attempt_status: failed, first_attempt_method: card, first_failure_date: "2024-03-01", collected_amount: 30, collection_date: "2024-03-08", collecting_attempt_number: 2, last_failed_attempt_date: "2024-03-01", refunded_amount: 0, refund_date: null}
+      - input: ref('stg_membership')
+        rows:
+          - {membership_id: A, end_reason: null}
+    expect:
+      rows:
+        - {invoice_id: I1, billed_amount: 30, collection_outcome: collected, is_first_attempt_failed: true, is_recovered: true, recovered_on_attempt: 2, payment_method: card, first_failure_date: "2024-03-01", collection_date: "2024-03-08", written_off_date: null, refunded_amount: 0, refund_date: null}
+
+  - name: written_off_after_three_failures
+    description: >
+      Three failed charges on a membership that ends with payment_failure is written off, dated on the last failed
+      attempt, never recovered. Three failed charges on a membership that has not ended with payment_failure is not
+      written off.
+    model: int_invoice__outcomes
+    given:
+      - input: ref('stg_invoice')
+        rows:
+          - {invoice_id: I1, member_id: M1, membership_id: A, invoice_date: "2024-03-01"}
+          - {invoice_id: I2, member_id: M2, membership_id: B, invoice_date: "2024-03-01"}
+      - input: ref('int_invoice__lines_agg')
+        rows:
+          - {invoice_id: I1, billed_amount: 30, subscription_amount: 30, joining_fee_amount: 0}
+          - {invoice_id: I2, billed_amount: 30, subscription_amount: 30, joining_fee_amount: 0}
+      - input: ref('int_invoice__payments_agg')
+        rows:
+          - {invoice_id: I1, charge_attempts: 3, first_attempt_status: failed, first_attempt_method: card, first_failure_date: "2024-03-01", collected_amount: 0, collection_date: null, collecting_attempt_number: null, last_failed_attempt_date: "2024-03-15", refunded_amount: 0, refund_date: null}
+          - {invoice_id: I2, charge_attempts: 3, first_attempt_status: failed, first_attempt_method: card, first_failure_date: "2024-03-01", collected_amount: 0, collection_date: null, collecting_attempt_number: null, last_failed_attempt_date: "2024-03-15", refunded_amount: 0, refund_date: null}
+      - input: ref('stg_membership')
+        rows:
+          - {membership_id: A, end_reason: payment_failure}
+          - {membership_id: B, end_reason: voluntary}
+    expect:
+      rows:
+        - {invoice_id: I1, collection_outcome: written_off, is_first_attempt_failed: true, is_recovered: false, recovered_on_attempt: null, collection_date: null, written_off_date: "2024-03-15"}
+        - {invoice_id: I2, collection_outcome: provisional, is_first_attempt_failed: true, is_recovered: false, recovered_on_attempt: null, collection_date: null, written_off_date: null}
+
+  - name: pending_retries_at_data_end_are_provisional
+    description: >
+      Review Focus 4. An invoice with two failed charges and no success, whose retry falls after the data end, is
+      provisional: billed, not collected, not written off, not recovered.
+    model: int_invoice__outcomes
+    given:
+      - input: ref('stg_invoice')
+        rows:
+          - {invoice_id: I1, member_id: M1, membership_id: A, invoice_date: "2025-12-28"}
+      - input: ref('int_invoice__lines_agg')
+        rows:
+          - {invoice_id: I1, billed_amount: 30, subscription_amount: 30, joining_fee_amount: 0}
+      - input: ref('int_invoice__payments_agg')
+        rows:
+          - {invoice_id: I1, charge_attempts: 2, first_attempt_status: failed, first_attempt_method: card, first_failure_date: "2025-12-28", collected_amount: 0, collection_date: null, collecting_attempt_number: null, last_failed_attempt_date: "2025-12-31", refunded_amount: 0, refund_date: null}
+      - input: ref('stg_membership')
+        rows:
+          - {membership_id: A, end_reason: null}
+    expect:
+      rows:
+        - {invoice_id: I1, billed_amount: 30, collection_outcome: provisional, is_first_attempt_failed: true, is_recovered: false, recovered_on_attempt: null, collection_date: null, written_off_date: null}
+
+  - name: collected_invoice_with_a_refund_keeps_both_attributes
+    description: >
+      A collected invoice that was later refunded stays collected and carries the positive refunded amount and the
+      refund date.
+    model: int_invoice__outcomes
+    given:
+      - input: ref('stg_invoice')
+        rows:
+          - {invoice_id: I1, member_id: M1, membership_id: A, invoice_date: "2024-03-01"}
+      - input: ref('int_invoice__lines_agg')
+        rows:
+          - {invoice_id: I1, billed_amount: 300, subscription_amount: 280, joining_fee_amount: 20}
+      - input: ref('int_invoice__payments_agg')
+        rows:
+          - {invoice_id: I1, charge_attempts: 1, first_attempt_status: succeeded, first_attempt_method: card, first_failure_date: null, collected_amount: 300, collection_date: "2024-03-01", collecting_attempt_number: 1, last_failed_attempt_date: null, refunded_amount: 280, refund_date: "2024-03-10"}
+      - input: ref('stg_membership')
+        rows:
+          - {membership_id: A, end_reason: voluntary}
+    expect:
+      rows:
+        - {invoice_id: I1, collection_outcome: collected, is_first_attempt_failed: false, is_recovered: false, recovered_on_attempt: null, payment_method: card, collection_date: "2024-03-01", refunded_amount: 280, refund_date: "2024-03-10"}
+
+  - name: two_lines_and_three_payments_do_not_multiply_amounts
+    description: >
+      Joining the per-invoice lines aggregate (two lines, 30 + 20, already summed to billed_amount 50) and the
+      per-invoice payments aggregate (three attempts, already collapsed to one row) yields exactly one outcome row with
+      billed_amount 50. The no-fan-out guarantee itself comes from aggregating lines and payments separately before the
+      join; it is covered by two_lines_sum_by_product_type, three_payment_rows_collapse_to_one_invoice_row and the
+      unique invoice_id tests on both aggregates. dbt unit tests mock only direct parents, so no unit test can join raw
+      lines to raw payments.
+    model: int_invoice__outcomes
+    given:
+      - input: ref('stg_invoice')
+        rows:
+          - {invoice_id: I1, member_id: M1, membership_id: A, invoice_date: "2024-03-01"}
+      - input: ref('int_invoice__lines_agg')  # pre-aggregated: one row for the two lines
+        rows:
+          - {invoice_id: I1, billed_amount: 50, subscription_amount: 30, joining_fee_amount: 20}
+      - input: ref('int_invoice__payments_agg')  # pre-aggregated: one row for the three attempts
+        rows:
+          - {invoice_id: I1, charge_attempts: 3, first_attempt_status: failed, first_attempt_method: card, first_failure_date: "2024-03-01", collected_amount: 50, collection_date: "2024-03-15", collecting_attempt_number: 3, last_failed_attempt_date: "2024-03-08", refunded_amount: 0, refund_date: null}
+      - input: ref('stg_membership')
+        rows:
+          - {membership_id: A, end_reason: null}
+    expect:
+      rows:
+        - {invoice_id: I1, billed_amount: 50, collection_outcome: collected, is_recovered: true, recovered_on_attempt: 3, refunded_amount: 0}
+
+  - name: three_payment_rows_collapse_to_one_invoice_row
+    description: >
+      Payments side only: one invoice with three payment rows (two failed charges, one succeeded charge) aggregates to a single row whose
+      collected amount is the one succeeded charge, not tripled.
+    model: int_invoice__payments_agg
+    given:
+      - input: ref('stg_payment')
+        rows:
+          - {payment_id: P1, invoice_id: I1, invoice_line_id: null, attempt_number: 1, attempt_date: "2024-03-01", payment_method: card, payment_type: charge, status: failed, amount: 0}
+          - {payment_id: P2, invoice_id: I1, invoice_line_id: null, attempt_number: 2, attempt_date: "2024-03-08", payment_method: card, payment_type: charge, status: failed, amount: 0}
+          - {payment_id: P3, invoice_id: I1, invoice_line_id: null, attempt_number: 3, attempt_date: "2024-03-15", payment_method: card, payment_type: charge, status: succeeded, amount: 30}
+    expect:
+      rows:
+        - {invoice_id: I1, charge_attempts: 3, first_attempt_status: failed, first_attempt_method: card, first_failure_date: "2024-03-01", collected_amount: 30, collection_date: "2024-03-15", collecting_attempt_number: 3, last_failed_attempt_date: "2024-03-08", refunded_amount: 0, refund_date: null}
+
+  - name: refund_rows_do_not_touch_charge_attributes
+    description: >
+      Two refunds (negative raw amounts) on different dates give a positive refunded_amount and the latest refund
+      date, while charge_attempts, first_attempt_status, first_attempt_method and collected_amount ignore the refund
+      rows.
+    model: int_invoice__payments_agg
+    given:
+      - input: ref('stg_payment')
+        rows:
+          - {payment_id: P1, invoice_id: I1, invoice_line_id: null, attempt_number: 1, attempt_date: "2024-03-01", payment_method: card, payment_type: charge, status: succeeded, amount: 300}
+          - {payment_id: P2, invoice_id: I1, invoice_line_id: L1, attempt_number: 1, attempt_date: "2024-03-10", payment_method: card, payment_type: refund, status: succeeded, amount: -100}
+          - {payment_id: P3, invoice_id: I1, invoice_line_id: L2, attempt_number: 1, attempt_date: "2024-03-20", payment_method: bank_transfer, payment_type: refund, status: succeeded, amount: -50}
+    expect:
+      rows:
+        - {invoice_id: I1, charge_attempts: 1, first_attempt_status: succeeded, first_attempt_method: card, first_failure_date: null, collected_amount: 300, collection_date: "2024-03-01", collecting_attempt_number: 1, last_failed_attempt_date: null, refunded_amount: 150, refund_date: "2024-03-20"}
+
+  - name: two_lines_sum_by_product_type
+    description: >
+      An invoice with a subscription line and a joining_fee line yields one row: billed is the sum, the split columns
+      carry each type, and an invoice without a joining fee gets 0 rather than null.
+    model: int_invoice__lines_agg
+    given:
+      - input: ref('stg_invoice_line')
+        rows:
+          - {invoice_line_id: L1, invoice_id: I1, product_type: subscription, amount: 30}
+          - {invoice_line_id: L2, invoice_id: I1, product_type: joining_fee, amount: 20}
+          - {invoice_line_id: L3, invoice_id: I2, product_type: subscription, amount: 30}
+    expect:
+      rows:
+        - {invoice_id: I1, billed_amount: 50, subscription_amount: 30, joining_fee_amount: 20}
+        - {invoice_id: I2, billed_amount: 30, subscription_amount: 30, joining_fee_amount: 0}
+
+  - name: monthly_line_spread_by_days_conserves_to_the_cent
+    description: >
+      A 10.00 subscription line for 2024-02-20..2024-03-19 (29 days: 10 in February, 19 in March) recognises
+      floor(10.00 x 10 / 29) = 3.44 in February (not the rounded 3.45) and the remainder 6.56 in the last service month,
+      so the line sums to exactly 10.00.
+    model: int_revenue__recognition_schedule
+    given:
+      - input: ref('stg_invoice_line')
+        rows:
+          - {invoice_line_id: L1, invoice_id: I1, product_type: subscription, amount: 10.00, period_start: "2024-02-20", period_end: "2024-03-19"}
+      - input: ref('stg_invoice')
+        rows:
+          - {invoice_id: I1, member_id: M1, membership_id: A, invoice_date: "2024-02-20"}
+      - input: ref('stg_member')
+        rows:
+          - {member_id: M1, home_club_id: C01}
+      - input: ref('stg_membership')
+        rows:
+          - {membership_id: A, start_date: "2024-02-20"}
+      - input: ref('stg_payment')
+        rows:
+          - {payment_id: P1, invoice_id: I1, invoice_line_id: null, payment_type: charge}
+      - input: ref('int_invoice__outcomes')
+        rows:
+          - {invoice_id: I1, collection_outcome: collected, refund_date: null}
+    expect:
+      rows:
+        - {invoice_line_id: L1, invoice_id: I1, member_id: M1, home_club_id: C01, product_type: subscription, service_month: "2024-02-01", recognised_amount: 3.44, recognition_kind: schedule}
+        - {invoice_line_id: L1, invoice_id: I1, member_id: M1, home_club_id: C01, product_type: subscription, service_month: "2024-03-01", recognised_amount: 6.56, recognition_kind: schedule}
+
+  - name: annual_line_spreads_over_12_months_including_2026
+    description: >
+      Review Focus 3. A 100.00 annual line for 2025-03-01..2026-02-28 (365 days) keeps its January and February 2026
+      months, past the 2025-12-31 data end, so the twelve months conserve to exactly 100.00; the aggregates, not this
+      model, filter to the data period.
+    model: int_revenue__recognition_schedule
+    given:
+      - input: ref('stg_invoice_line')
+        rows:
+          - {invoice_line_id: L1, invoice_id: I1, product_type: subscription, amount: 100.00, period_start: "2025-03-01", period_end: "2026-02-28"}
+      - input: ref('stg_invoice')
+        rows:
+          - {invoice_id: I1, member_id: M1, membership_id: A, invoice_date: "2025-03-01"}
+      - input: ref('stg_member')
+        rows:
+          - {member_id: M1, home_club_id: C01}
+      - input: ref('stg_membership')
+        rows:
+          - {membership_id: A, start_date: "2025-03-01"}
+      - input: ref('stg_payment')
+        rows:
+          - {payment_id: P1, invoice_id: I1, invoice_line_id: null, payment_type: charge}
+      - input: ref('int_invoice__outcomes')
+        rows:
+          - {invoice_id: I1, collection_outcome: collected, refund_date: null}
+    expect:
+      rows:
+        - {invoice_line_id: L1, service_month: "2025-03-01", recognised_amount: 8.49, recognition_kind: schedule}
+        - {invoice_line_id: L1, service_month: "2025-04-01", recognised_amount: 8.21, recognition_kind: schedule}
+        - {invoice_line_id: L1, service_month: "2025-05-01", recognised_amount: 8.49, recognition_kind: schedule}
+        - {invoice_line_id: L1, service_month: "2025-06-01", recognised_amount: 8.21, recognition_kind: schedule}
+        - {invoice_line_id: L1, service_month: "2025-07-01", recognised_amount: 8.49, recognition_kind: schedule}
+        - {invoice_line_id: L1, service_month: "2025-08-01", recognised_amount: 8.49, recognition_kind: schedule}
+        - {invoice_line_id: L1, service_month: "2025-09-01", recognised_amount: 8.21, recognition_kind: schedule}
+        - {invoice_line_id: L1, service_month: "2025-10-01", recognised_amount: 8.49, recognition_kind: schedule}
+        - {invoice_line_id: L1, service_month: "2025-11-01", recognised_amount: 8.21, recognition_kind: schedule}
+        - {invoice_line_id: L1, service_month: "2025-12-01", recognised_amount: 8.49, recognition_kind: schedule}
+        - {invoice_line_id: L1, service_month: "2026-01-01", recognised_amount: 8.49, recognition_kind: schedule}
+        - {invoice_line_id: L1, service_month: "2026-02-01", recognised_amount: 7.73, recognition_kind: schedule}
+
+  - name: joining_fee_in_the_start_month
+    description: >
+      A joining fee line is recognised once, in full, in the month of the membership start_date (2024-02), not in the month
+      of the invoice date or of the line's period (2024-03).
+    model: int_revenue__recognition_schedule
+    given:
+      - input: ref('stg_invoice_line')
+        rows:
+          - {invoice_line_id: L1, invoice_id: I1, product_type: joining_fee, amount: 20.00, period_start: "2024-03-01", period_end: "2024-03-01"}
+      - input: ref('stg_invoice')
+        rows:
+          - {invoice_id: I1, member_id: M1, membership_id: A, invoice_date: "2024-03-01"}
+      - input: ref('stg_member')
+        rows:
+          - {member_id: M1, home_club_id: C01}
+      - input: ref('stg_membership')
+        rows:
+          - {membership_id: A, start_date: "2024-02-28"}
+      - input: ref('stg_payment')
+        rows:
+          - {payment_id: P1, invoice_id: I1, invoice_line_id: null, payment_type: charge}
+      - input: ref('int_invoice__outcomes')
+        rows:
+          - {invoice_id: I1, collection_outcome: collected, refund_date: null}
+    expect:
+      rows:
+        - {invoice_line_id: L1, invoice_id: I1, member_id: M1, home_club_id: C01, product_type: joining_fee, service_month: "2024-02-01", recognised_amount: 20.00, recognition_kind: schedule}
+
+  - name: written_off_invoice_recognises_nothing
+    description: >
+      Lines of a written-off invoice and of a provisional invoice produce no rows at all, while the line of a collected
+      invoice in the same input is scheduled normally.
+    model: int_revenue__recognition_schedule
+    given:
+      - input: ref('stg_invoice_line')
+        rows:
+          - {invoice_line_id: L1, invoice_id: I1, product_type: subscription, amount: 30.00, period_start: "2024-03-01", period_end: "2024-03-31"}
+          - {invoice_line_id: L2, invoice_id: I2, product_type: subscription, amount: 30.00, period_start: "2024-03-01", period_end: "2024-03-31"}
+          - {invoice_line_id: L3, invoice_id: I3, product_type: subscription, amount: 30.00, period_start: "2024-03-01", period_end: "2024-03-31"}
+      - input: ref('stg_invoice')
+        rows:
+          - {invoice_id: I1, member_id: M1, membership_id: A, invoice_date: "2024-03-01"}
+          - {invoice_id: I2, member_id: M2, membership_id: B, invoice_date: "2024-03-01"}
+          - {invoice_id: I3, member_id: M3, membership_id: C, invoice_date: "2024-03-01"}
+      - input: ref('stg_member')
+        rows:
+          - {member_id: M1, home_club_id: C01}
+          - {member_id: M2, home_club_id: C01}
+          - {member_id: M3, home_club_id: C01}
+      - input: ref('stg_membership')
+        rows:
+          - {membership_id: A, start_date: "2024-03-01"}
+          - {membership_id: B, start_date: "2024-03-01"}
+          - {membership_id: C, start_date: "2024-03-01"}
+      - input: ref('stg_payment')
+        rows:
+          - {payment_id: P1, invoice_id: I1, invoice_line_id: null, payment_type: charge}
+      - input: ref('int_invoice__outcomes')
+        rows:
+          - {invoice_id: I1, collection_outcome: written_off, refund_date: null}
+          - {invoice_id: I2, collection_outcome: provisional, refund_date: null}
+          - {invoice_id: I3, collection_outcome: collected, refund_date: null}
+    expect:
+      rows:
+        - {invoice_line_id: L3, invoice_id: I3, service_month: "2024-03-01", recognised_amount: 30.00, recognition_kind: schedule}
+
+  - name: refund_in_a_later_month_reverses_earlier_recognition
+    description: >
+      A 366.00 line for 2024-01-01..2024-12-31 (1.00 a day), refunded on 2024-03-10: January (31.00) and February
+      (29.00) stay as scheduled, March onwards is dropped, and one refund_reversal of -60.00 falls in March, so the
+      line nets to 0.
+    model: int_revenue__recognition_schedule
+    given:
+      - input: ref('stg_invoice_line')
+        rows:
+          - {invoice_line_id: L1, invoice_id: I1, product_type: subscription, amount: 366.00, period_start: "2024-01-01", period_end: "2024-12-31"}
+      - input: ref('stg_invoice')
+        rows:
+          - {invoice_id: I1, member_id: M1, membership_id: A, invoice_date: "2024-01-01"}
+      - input: ref('stg_member')
+        rows:
+          - {member_id: M1, home_club_id: C01}
+      - input: ref('stg_membership')
+        rows:
+          - {membership_id: A, start_date: "2024-01-01"}
+      - input: ref('stg_payment')
+        rows:
+          - {payment_id: P1, invoice_id: I1, invoice_line_id: null, payment_type: charge}
+          - {payment_id: P2, invoice_id: I1, invoice_line_id: L1, payment_type: refund}
+      - input: ref('int_invoice__outcomes')
+        rows:
+          - {invoice_id: I1, collection_outcome: collected, refund_date: "2024-03-10"}
+    expect:
+      rows:
+        - {invoice_line_id: L1, service_month: "2024-01-01", recognised_amount: 31.00, recognition_kind: schedule}
+        - {invoice_line_id: L1, service_month: "2024-02-01", recognised_amount: 29.00, recognition_kind: schedule}
+        - {invoice_line_id: L1, service_month: "2024-03-01", recognised_amount: -60.00, recognition_kind: refund_reversal}
+
+  - name: refund_in_the_same_month_nets_to_zero
+    description: >
+      A 365.00 line starting 2024-03-01 refunded on 2024-03-14, in its first service month: no scheduled row is kept
+      and the refund_reversal row is 0 (kept for traceability), so the line nets to 0.
+    model: int_revenue__recognition_schedule
+    given:
+      - input: ref('stg_invoice_line')
+        rows:
+          - {invoice_line_id: L1, invoice_id: I1, product_type: subscription, amount: 365.00, period_start: "2024-03-01", period_end: "2025-02-28"}
+      - input: ref('stg_invoice')
+        rows:
+          - {invoice_id: I1, member_id: M1, membership_id: A, invoice_date: "2024-03-01"}
+      - input: ref('stg_member')
+        rows:
+          - {member_id: M1, home_club_id: C01}
+      - input: ref('stg_membership')
+        rows:
+          - {membership_id: A, start_date: "2024-03-01"}
+      - input: ref('stg_payment')
+        rows:
+          - {payment_id: P1, invoice_id: I1, invoice_line_id: null, payment_type: charge}
+          - {payment_id: P2, invoice_id: I1, invoice_line_id: L1, payment_type: refund}
+      - input: ref('int_invoice__outcomes')
+        rows:
+          - {invoice_id: I1, collection_outcome: collected, refund_date: "2024-03-14"}
+    expect:
+      rows:
+        - {invoice_line_id: L1, service_month: "2024-03-01", recognised_amount: 0.00, recognition_kind: refund_reversal}
+
+  - name: refund_uses_the_effective_refund_date_after_late_collection
+    description: >
+      An invoice dated 2024-03-25 (365.00 line for 2024-03-25..2025-03-24) is collected late and refunded on
+      2024-04-08. The reversal lands in April, the month of the effective refund date, not in March (the invoice
+      month): March keeps its 7.00 and April carries -7.00.
+    model: int_revenue__recognition_schedule
+    given:
+      - input: ref('stg_invoice_line')
+        rows:
+          - {invoice_line_id: L1, invoice_id: I1, product_type: subscription, amount: 365.00, period_start: "2024-03-25", period_end: "2025-03-24"}
+      - input: ref('stg_invoice')
+        rows:
+          - {invoice_id: I1, member_id: M1, membership_id: A, invoice_date: "2024-03-25"}
+      - input: ref('stg_member')
+        rows:
+          - {member_id: M1, home_club_id: C01}
+      - input: ref('stg_membership')
+        rows:
+          - {membership_id: A, start_date: "2024-03-25"}
+      - input: ref('stg_payment')
+        rows:
+          - {payment_id: P1, invoice_id: I1, invoice_line_id: null, payment_type: charge}
+          - {payment_id: P2, invoice_id: I1, invoice_line_id: L1, payment_type: refund}
+      - input: ref('int_invoice__outcomes')
+        rows:
+          - {invoice_id: I1, collection_outcome: collected, refund_date: "2024-04-08"}
+    expect:
+      rows:
+        - {invoice_line_id: L1, service_month: "2024-03-01", recognised_amount: 7.00, recognition_kind: schedule}
+        - {invoice_line_id: L1, service_month: "2024-04-01", recognised_amount: -7.00, recognition_kind: refund_reversal}
+
+  - name: joining_fee_stays_recognised_after_a_refund
+    description: >
+      The invoice carries a refunded annual subscription line and a joining fee line. Only the subscription line is
+      reversed; the 20.00 joining fee stays recognised in the start month.
+    model: int_revenue__recognition_schedule
+    given:
+      - input: ref('stg_invoice_line')
+        rows:
+          - {invoice_line_id: L1, invoice_id: I1, product_type: subscription, amount: 365.00, period_start: "2024-03-01", period_end: "2025-02-28"}
+          - {invoice_line_id: L2, invoice_id: I1, product_type: joining_fee, amount: 20.00, period_start: "2024-03-01", period_end: "2024-03-01"}
+      - input: ref('stg_invoice')
+        rows:
+          - {invoice_id: I1, member_id: M1, membership_id: A, invoice_date: "2024-03-01"}
+      - input: ref('stg_member')
+        rows:
+          - {member_id: M1, home_club_id: C01}
+      - input: ref('stg_membership')
+        rows:
+          - {membership_id: A, start_date: "2024-03-01"}
+      - input: ref('stg_payment')
+        rows:
+          - {payment_id: P1, invoice_id: I1, invoice_line_id: null, payment_type: charge}
+          - {payment_id: P2, invoice_id: I1, invoice_line_id: L1, payment_type: refund}
+      - input: ref('int_invoice__outcomes')
+        rows:
+          - {invoice_id: I1, collection_outcome: collected, refund_date: "2024-03-10"}
+    expect:
+      rows:
+        - {invoice_line_id: L1, product_type: subscription, service_month: "2024-03-01", recognised_amount: 0.00, recognition_kind: refund_reversal}
+        - {invoice_line_id: L2, product_type: joining_fee, service_month: "2024-03-01", recognised_amount: 20.00, recognition_kind: schedule}

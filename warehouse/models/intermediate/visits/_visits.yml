@@ -1,0 +1,224 @@
+version: 2
+
+models:
+  - name: int_visits__deduplicated
+    description: >
+      Grain: one row per raw scan (every stg_visit.visit_id). Scans of the same member and club are ordered by
+      check_in_at then visit_id; a scan 120 seconds or less after the previous raw scan (duplicates included, so a chain
+      0 / 100 / 200 s keeps only the first) is a duplicate. duplicate_group_id is the visit_id of the kept scan of the
+      chain, on every row of the chain including the kept scan itself; kept_visit_id carries the same value on duplicate
+      rows and is null on kept rows. Implements the duplicate-scan rule of metric_definitions.md section 8 (Visits) and
+      the reference occupancy rule of section 9. Materialised as a table because fct_visits and int_visits__durations both read
+      it and the window over every raw scan is cheaper to compute once.
+      Limitations: visits are recorded check-ins, not people present; the 120-second rule is applied to the raw scan
+      sequence, so a long chain of scans each within 120 seconds collapses into its first scan.
+    data_tests:
+      - dbt_utils.unique_combination_of_columns:
+          arguments:
+            combination_of_columns: [visit_id]
+    columns:
+      - name: visit_id
+        description: "Identifier of one raw scan."
+        data_tests:
+          - unique
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('stg_visit')
+                field: visit_id
+      - name: member_id
+        description: "Member who scanned."
+        data_tests:
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('stg_member')
+                field: member_id
+      - name: club_id
+        description: "Club where the scan happened (the visited club)."
+        data_tests:
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('stg_club')
+                field: club_id
+      - name: check_in_at
+        description: Raw check-in, local Lisbon wall-clock time (DATETIME).
+        data_tests:
+          - not_null
+      - name: check_out_at
+        description: Raw check-out as scanned; null when the member did not scan out.
+      - name: previous_scan_gap_seconds
+        description: Seconds since the previous raw scan of the same member and club; null for the first scan.
+        data_tests:
+          - dbt_utils.accepted_range:
+              arguments:
+                min_value: 0
+      - name: is_duplicate
+        description: True when the gap to the previous raw scan is 120 seconds or less.
+        data_tests:
+          - not_null
+      - name: kept_visit_id
+        description: visit_id of the kept scan this duplicate collapses into; null on kept scans.
+        data_tests:
+          - relationships:
+              arguments:
+                to: ref('int_visits__deduplicated')
+                field: visit_id
+      - name: duplicate_group_id
+        description: visit_id of the kept scan of the chain, on every row of the chain including the kept scan.
+        data_tests:
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('int_visits__deduplicated')
+                field: visit_id
+  - name: int_visits__durations
+    description: >
+      Grain: one row per kept visit (is_duplicate false in int_visits__deduplicated). Duration and effective check-out
+      for the visit-duration and occupancy rules of metric_definitions.md section 9. The club median is
+      PERCENTILE_CONT(0.5) over the club's kept visits that have a check-out, over the whole period, floored to whole
+      seconds. A missing check-out is imputed as the earlier of check-in plus the club median and that day's closing
+      time from int_club__calendar, and flagged. No fallback median exists: a club without complete visits leaves the
+      effective check-out null and fails the not_null test. Materialised as a table because fct_visits and the
+      occupancy facts reuse it and the analytic median is computed once.
+      Limitations: about 2% of kept visits have no check-out and get an imputed one, so their duration and the
+      occupancy built on them are estimates; the club median is one figure for the whole period, not per period or
+      hour.
+    data_tests:
+      - dbt_utils.unique_combination_of_columns:
+          arguments:
+            combination_of_columns: [visit_id]
+    columns:
+      - name: visit_id
+        description: "Kept visit identifier."
+        data_tests:
+          - unique
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('int_visits__deduplicated')
+                field: visit_id
+      - name: club_id
+        description: "Club visited."
+        data_tests:
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('stg_club')
+                field: club_id
+      - name: check_in_at
+        description: "Check-in, local Lisbon wall-clock time (DATETIME)."
+        data_tests:
+          - not_null
+      - name: check_out_at_raw
+        description: Check-out as scanned; null when missing.
+      - name: check_out_at_effective
+        description: The raw check-out, or the imputed one (median, capped at closing) when it is missing.
+        data_tests:
+          - not_null
+      - name: duration_seconds
+        description: Whole seconds from check-in to the effective check-out.
+        data_tests:
+          - not_null
+          - dbt_utils.accepted_range:
+              arguments:
+                min_value: 0
+      - name: is_checkout_imputed
+        description: "True when the check-out was missing and was imputed from the club median."
+        data_tests:
+          - not_null
+      - name: club_median_seconds
+        description: Club median duration of complete kept visits, floored to whole seconds.
+        data_tests:
+          - not_null
+
+unit_tests:
+  - name: chain_of_scans_keeps_only_the_first
+    description: Scans at 0, 100 and 200 seconds form one chain; only the first is kept and the others point at it.
+    model: int_visits__deduplicated
+    given:
+      - input: ref('stg_visit')
+        rows:
+          - {visit_id: V1, member_id: M1, club_id: C01, check_in_at: "2024-03-12 10:00:00", check_out_at: "2024-03-12 11:00:00", check_in_date: "2024-03-12"}
+          - {visit_id: V2, member_id: M1, club_id: C01, check_in_at: "2024-03-12 10:01:40", check_out_at: "2024-03-12 11:00:00", check_in_date: "2024-03-12"}
+          - {visit_id: V3, member_id: M1, club_id: C01, check_in_at: "2024-03-12 10:03:20", check_out_at: "2024-03-12 11:00:00", check_in_date: "2024-03-12"}
+    expect:
+      rows:
+        - {visit_id: V1, member_id: M1, club_id: C01, check_in_at: "2024-03-12 10:00:00", check_out_at: "2024-03-12 11:00:00", previous_scan_gap_seconds: null, is_duplicate: false, kept_visit_id: null, duplicate_group_id: V1}
+        - {visit_id: V2, member_id: M1, club_id: C01, check_in_at: "2024-03-12 10:01:40", check_out_at: "2024-03-12 11:00:00", previous_scan_gap_seconds: 100, is_duplicate: true, kept_visit_id: V1, duplicate_group_id: V1}
+        - {visit_id: V3, member_id: M1, club_id: C01, check_in_at: "2024-03-12 10:03:20", check_out_at: "2024-03-12 11:00:00", previous_scan_gap_seconds: 100, is_duplicate: true, kept_visit_id: V1, duplicate_group_id: V1}
+  - name: gap_of_120_seconds_is_a_duplicate_and_121_is_not
+    description: A scan exactly 120 seconds after the previous one is a duplicate; 121 seconds is a new visit.
+    model: int_visits__deduplicated
+    given:
+      - input: ref('stg_visit')
+        rows:
+          - {visit_id: V1, member_id: M1, club_id: C01, check_in_at: "2024-03-12 10:00:00", check_out_at: null, check_in_date: "2024-03-12"}
+          - {visit_id: V2, member_id: M1, club_id: C01, check_in_at: "2024-03-12 10:02:00", check_out_at: null, check_in_date: "2024-03-12"}
+          - {visit_id: V3, member_id: M1, club_id: C01, check_in_at: "2024-03-12 10:04:01", check_out_at: null, check_in_date: "2024-03-12"}
+    expect:
+      rows:
+        - {visit_id: V1, member_id: M1, club_id: C01, check_in_at: "2024-03-12 10:00:00", check_out_at: null, previous_scan_gap_seconds: null, is_duplicate: false, kept_visit_id: null, duplicate_group_id: V1}
+        - {visit_id: V2, member_id: M1, club_id: C01, check_in_at: "2024-03-12 10:02:00", check_out_at: null, previous_scan_gap_seconds: 120, is_duplicate: true, kept_visit_id: V1, duplicate_group_id: V1}
+        - {visit_id: V3, member_id: M1, club_id: C01, check_in_at: "2024-03-12 10:04:01", check_out_at: null, previous_scan_gap_seconds: 121, is_duplicate: false, kept_visit_id: null, duplicate_group_id: V3}
+  - name: scans_at_another_club_are_never_duplicates
+    description: The same member scanning 30 seconds apart at two different clubs gives two kept visits.
+    model: int_visits__deduplicated
+    given:
+      - input: ref('stg_visit')
+        rows:
+          - {visit_id: V1, member_id: M1, club_id: C01, check_in_at: "2024-03-12 10:00:00", check_out_at: null, check_in_date: "2024-03-12"}
+          - {visit_id: V2, member_id: M1, club_id: C02, check_in_at: "2024-03-12 10:00:30", check_out_at: null, check_in_date: "2024-03-12"}
+    expect:
+      rows:
+        - {visit_id: V1, member_id: M1, club_id: C01, check_in_at: "2024-03-12 10:00:00", check_out_at: null, previous_scan_gap_seconds: null, is_duplicate: false, kept_visit_id: null, duplicate_group_id: V1}
+        - {visit_id: V2, member_id: M1, club_id: C02, check_in_at: "2024-03-12 10:00:30", check_out_at: null, previous_scan_gap_seconds: null, is_duplicate: false, kept_visit_id: null, duplicate_group_id: V2}
+  - name: missing_checkout_is_imputed_with_the_club_median
+    description: Complete durations of 3600 and 3601 seconds give a median of 3600 (floor of 3600.5), so the visit without check-out ends 3600 seconds after check-in and is flagged.
+    model: int_visits__durations
+    given:
+      - input: ref('int_visits__deduplicated')
+        rows:
+          - {visit_id: V1, member_id: M1, club_id: C01, check_in_at: "2024-03-12 10:00:00", check_out_at: "2024-03-12 11:00:00", previous_scan_gap_seconds: null, is_duplicate: false, kept_visit_id: null, duplicate_group_id: V1}
+          - {visit_id: V2, member_id: M2, club_id: C01, check_in_at: "2024-03-12 10:00:00", check_out_at: "2024-03-12 11:00:01", previous_scan_gap_seconds: null, is_duplicate: false, kept_visit_id: null, duplicate_group_id: V2}
+          - {visit_id: V3, member_id: M3, club_id: C01, check_in_at: "2024-03-12 12:00:00", check_out_at: null, previous_scan_gap_seconds: null, is_duplicate: false, kept_visit_id: null, duplicate_group_id: V3}
+      - input: ref('int_club__calendar')
+        rows:
+          - {club_id: C01, calendar_date: "2024-03-12", is_open: true, day_type: weekday, open_time: "06:00:00", close_time: "23:00:00"}
+    expect:
+      rows:
+        - {visit_id: V1, club_id: C01, check_in_at: "2024-03-12 10:00:00", check_out_at_raw: "2024-03-12 11:00:00", check_out_at_effective: "2024-03-12 11:00:00", duration_seconds: 3600, is_checkout_imputed: false, club_median_seconds: 3600}
+        - {visit_id: V2, club_id: C01, check_in_at: "2024-03-12 10:00:00", check_out_at_raw: "2024-03-12 11:00:01", check_out_at_effective: "2024-03-12 11:00:01", duration_seconds: 3601, is_checkout_imputed: false, club_median_seconds: 3600}
+        - {visit_id: V3, club_id: C01, check_in_at: "2024-03-12 12:00:00", check_out_at_raw: null, check_out_at_effective: "2024-03-12 13:00:00", duration_seconds: 3600, is_checkout_imputed: true, club_median_seconds: 3600}
+  - name: imputed_checkout_is_capped_at_closing
+    description: A visit starting 22:30 at a flagship on a weekday (closing 23:00) with a 3600 second median ends at 23:00, not 23:30.
+    model: int_visits__durations
+    given:
+      - input: ref('int_visits__deduplicated')
+        rows:
+          - {visit_id: V1, member_id: M1, club_id: C01, check_in_at: "2024-03-12 10:00:00", check_out_at: "2024-03-12 11:00:00", previous_scan_gap_seconds: null, is_duplicate: false, kept_visit_id: null, duplicate_group_id: V1}
+          - {visit_id: V2, member_id: M2, club_id: C01, check_in_at: "2024-03-12 22:30:00", check_out_at: null, previous_scan_gap_seconds: null, is_duplicate: false, kept_visit_id: null, duplicate_group_id: V2}
+      - input: ref('int_club__calendar')
+        rows:
+          - {club_id: C01, calendar_date: "2024-03-12", is_open: true, day_type: weekday, open_time: "06:00:00", close_time: "23:00:00"}
+    expect:
+      rows:
+        - {visit_id: V1, club_id: C01, check_in_at: "2024-03-12 10:00:00", check_out_at_raw: "2024-03-12 11:00:00", check_out_at_effective: "2024-03-12 11:00:00", duration_seconds: 3600, is_checkout_imputed: false, club_median_seconds: 3600}
+        - {visit_id: V2, club_id: C01, check_in_at: "2024-03-12 22:30:00", check_out_at_raw: null, check_out_at_effective: "2024-03-12 23:00:00", duration_seconds: 1800, is_checkout_imputed: true, club_median_seconds: 3600}
+  - name: duplicates_do_not_enter_the_median
+    description: A duplicate scan with a very long check-out is ignored, so the median stays at the single kept complete visit (3600 seconds).
+    model: int_visits__durations
+    given:
+      - input: ref('int_visits__deduplicated')
+        rows:
+          - {visit_id: V1, member_id: M1, club_id: C01, check_in_at: "2024-03-12 10:00:00", check_out_at: "2024-03-12 11:00:00", previous_scan_gap_seconds: null, is_duplicate: false, kept_visit_id: null, duplicate_group_id: V1}
+          - {visit_id: V2, member_id: M1, club_id: C01, check_in_at: "2024-03-12 10:01:00", check_out_at: "2024-03-12 20:00:00", previous_scan_gap_seconds: 60, is_duplicate: true, kept_visit_id: V1, duplicate_group_id: V1}
+          - {visit_id: V3, member_id: M2, club_id: C01, check_in_at: "2024-03-12 12:00:00", check_out_at: null, previous_scan_gap_seconds: null, is_duplicate: false, kept_visit_id: null, duplicate_group_id: V3}
+      - input: ref('int_club__calendar')
+        rows:
+          - {club_id: C01, calendar_date: "2024-03-12", is_open: true, day_type: weekday, open_time: "06:00:00", close_time: "23:00:00"}
+    expect:
+      rows:
+        - {visit_id: V1, club_id: C01, check_in_at: "2024-03-12 10:00:00", check_out_at_raw: "2024-03-12 11:00:00", check_out_at_effective: "2024-03-12 11:00:00", duration_seconds: 3600, is_checkout_imputed: false, club_median_seconds: 3600}
+        - {visit_id: V3, club_id: C01, check_in_at: "2024-03-12 12:00:00", check_out_at_raw: null, check_out_at_effective: "2024-03-12 13:00:00", duration_seconds: 3600, is_checkout_imputed: true, club_median_seconds: 3600}

@@ -1,0 +1,129 @@
+version: 2
+
+models:
+  - name: int_club_month__membership
+    description: >
+      Grain: one row per club and month of the full data calendar (dim_club x distinct dim_date months in the data
+      period), zeros included, so a club that opened late still has a row for every month. Aggregates fct_member_month
+      by home club (metric_definitions.md sections 1 to 5): active members at month end, new members, reactivations,
+      cancellation requests, eligible and churned members (split voluntary and payment failure) and active
+      member-days, then adds the trailing-12-month window of section 5. churned_t12m is the sum of the monthly churned
+      counts and eligible_avg_t12m the average of the 12 monthly eligible counts over the 12 calendar months ending in
+      the row's month; both are null until a full 12-month window exists (December 2023). The window runs over the
+      calendar, not over the club's own months, so months before a club opened count as 0 eligible and 0 churned and
+      the divisor stays 12; this keeps both columns additive across clubs. It is a separate model so the window rule
+      has its own unit test; materialised as a view (intermediates default) and read by mart_club_month_kpis alone.
+      Limitations: inherits the provisional December 2025 churn of fct_member_month; the trailing-12-month columns are
+      null before 2023-12 and, for C04 (opened 2024-09), cover months before it opened as zeros, so they describe
+      fewer than 12 months of operation until 2025-08.
+    data_tests:
+      - dbt_utils.unique_combination_of_columns:
+          arguments:
+            combination_of_columns: [club_id, month_start]
+    columns:
+      - name: club_id
+        description: "Home club of the members counted (dim_club)."
+        data_tests:
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('stg_club')
+                field: club_id
+      - name: month_start
+        description: "First day of the calendar month."
+        data_tests:
+          - not_null
+      - name: eligible_members
+        description: "Members active on the last day of the previous month, the churn denominator (section 4)."
+        data_tests:
+          - not_null
+      - name: churned_members
+        description: "Eligible members whose relationship ended in the month (section 4); voluntary plus payment failure."
+        data_tests:
+          - not_null
+      - name: active_members_month_end
+        description: "Members active on the last day of the month (section 1). Non-additive across months."
+      - name: new_members
+        description: "Members whose first ever membership starts in the month (section 2)."
+      - name: reactivations
+        description: "Members returning after a gap of more than 30 days (section 2), including run-in members whose first observed start is provably beyond that gap (from 2023-01-31)."
+      - name: unclassified_starts
+        description: "Run-in members whose first observed start is in 2023-01-01..2023-01-30: neither new nor reactivation, because the unobserved predecessor could be within 30 days."
+      - name: cancellation_requests
+        description: "Cancellation requests made in the month (section 3)."
+      - name: churned_voluntary
+        description: "churned_members whose relationship ended voluntarily."
+      - name: churned_payment_failure
+        description: "churned_members whose relationship ended through payment failure."
+      - name: home_club_active_member_days
+        description: "Member-days active in the month, attributed to the home club (section 1); the denominator of visits per member per week."
+      - name: churned_t12m
+        description: "Sum of churned_members over the 12 calendar months ending in this month (section 5); null before 2023-12."
+      - name: eligible_avg_t12m
+        description: "Average of the 12 monthly eligible_members over the same window (section 5), unrounded; null before 2023-12."
+
+unit_tests:
+  - name: t12m_starts_in_december_2023
+    description: >
+      One club with 13 months, 2023-01 to 2024-01. Member A is eligible in every month and churns in 2023-03; member B
+      is eligible from 2023-07 and churns in 2023-12 and 2024-01 (the churn flags are set by hand, the model only
+      counts them). The window is null through 2023-11, 2023-12 sums churn and averages eligible over 2023-01 to
+      2023-12 (2 and 18 / 12), and 2024-01 slides to 2023-02 to 2024-01 (3 and 19 / 12), so a window that starts a month
+      early or late, or one that is not 12 rows long, changes a value.
+    model: int_club_month__membership
+    given:
+      - input: ref('dim_date')
+        rows:
+          - {date_day: "2023-01-01", month_start: "2023-01-01", is_in_data_period: true}
+          - {date_day: "2023-02-01", month_start: "2023-02-01", is_in_data_period: true}
+          - {date_day: "2023-03-01", month_start: "2023-03-01", is_in_data_period: true}
+          - {date_day: "2023-04-01", month_start: "2023-04-01", is_in_data_period: true}
+          - {date_day: "2023-05-01", month_start: "2023-05-01", is_in_data_period: true}
+          - {date_day: "2023-06-01", month_start: "2023-06-01", is_in_data_period: true}
+          - {date_day: "2023-07-01", month_start: "2023-07-01", is_in_data_period: true}
+          - {date_day: "2023-08-01", month_start: "2023-08-01", is_in_data_period: true}
+          - {date_day: "2023-09-01", month_start: "2023-09-01", is_in_data_period: true}
+          - {date_day: "2023-10-01", month_start: "2023-10-01", is_in_data_period: true}
+          - {date_day: "2023-11-01", month_start: "2023-11-01", is_in_data_period: true}
+          - {date_day: "2023-12-01", month_start: "2023-12-01", is_in_data_period: true}
+          - {date_day: "2024-01-01", month_start: "2024-01-01", is_in_data_period: true}
+      - input: ref('dim_club')
+        rows:
+          - {club_id: C01}
+      - input: ref('fct_member_month')
+        rows:
+          - {member_id: A, home_club_id: C01, month_start: "2023-01-01", is_eligible: true, is_churned: false, churn_type: null}
+          - {member_id: A, home_club_id: C01, month_start: "2023-02-01", is_eligible: true, is_churned: false, churn_type: null}
+          - {member_id: A, home_club_id: C01, month_start: "2023-03-01", is_eligible: true, is_churned: true, churn_type: voluntary}
+          - {member_id: A, home_club_id: C01, month_start: "2023-04-01", is_eligible: true, is_churned: false, churn_type: null}
+          - {member_id: A, home_club_id: C01, month_start: "2023-05-01", is_eligible: true, is_churned: false, churn_type: null}
+          - {member_id: A, home_club_id: C01, month_start: "2023-06-01", is_eligible: true, is_churned: false, churn_type: null}
+          - {member_id: A, home_club_id: C01, month_start: "2023-07-01", is_eligible: true, is_churned: false, churn_type: null}
+          - {member_id: A, home_club_id: C01, month_start: "2023-08-01", is_eligible: true, is_churned: false, churn_type: null}
+          - {member_id: A, home_club_id: C01, month_start: "2023-09-01", is_eligible: true, is_churned: false, churn_type: null}
+          - {member_id: A, home_club_id: C01, month_start: "2023-10-01", is_eligible: true, is_churned: false, churn_type: null}
+          - {member_id: A, home_club_id: C01, month_start: "2023-11-01", is_eligible: true, is_churned: false, churn_type: null}
+          - {member_id: A, home_club_id: C01, month_start: "2023-12-01", is_eligible: true, is_churned: false, churn_type: null}
+          - {member_id: A, home_club_id: C01, month_start: "2024-01-01", is_eligible: true, is_churned: false, churn_type: null}
+          - {member_id: B, home_club_id: C01, month_start: "2023-07-01", is_eligible: true, is_churned: false, churn_type: null}
+          - {member_id: B, home_club_id: C01, month_start: "2023-08-01", is_eligible: true, is_churned: false, churn_type: null}
+          - {member_id: B, home_club_id: C01, month_start: "2023-09-01", is_eligible: true, is_churned: false, churn_type: null}
+          - {member_id: B, home_club_id: C01, month_start: "2023-10-01", is_eligible: true, is_churned: false, churn_type: null}
+          - {member_id: B, home_club_id: C01, month_start: "2023-11-01", is_eligible: true, is_churned: false, churn_type: null}
+          - {member_id: B, home_club_id: C01, month_start: "2023-12-01", is_eligible: true, is_churned: true, churn_type: payment_failure}
+          - {member_id: B, home_club_id: C01, month_start: "2024-01-01", is_eligible: true, is_churned: true, churn_type: payment_failure}
+    expect:
+      rows:
+        - {club_id: C01, month_start: "2023-01-01", churned_t12m: null, eligible_avg_t12m: null}
+        - {club_id: C01, month_start: "2023-02-01", churned_t12m: null, eligible_avg_t12m: null}
+        - {club_id: C01, month_start: "2023-03-01", churned_t12m: null, eligible_avg_t12m: null}
+        - {club_id: C01, month_start: "2023-04-01", churned_t12m: null, eligible_avg_t12m: null}
+        - {club_id: C01, month_start: "2023-05-01", churned_t12m: null, eligible_avg_t12m: null}
+        - {club_id: C01, month_start: "2023-06-01", churned_t12m: null, eligible_avg_t12m: null}
+        - {club_id: C01, month_start: "2023-07-01", churned_t12m: null, eligible_avg_t12m: null}
+        - {club_id: C01, month_start: "2023-08-01", churned_t12m: null, eligible_avg_t12m: null}
+        - {club_id: C01, month_start: "2023-09-01", churned_t12m: null, eligible_avg_t12m: null}
+        - {club_id: C01, month_start: "2023-10-01", churned_t12m: null, eligible_avg_t12m: null}
+        - {club_id: C01, month_start: "2023-11-01", churned_t12m: null, eligible_avg_t12m: null}
+        - {club_id: C01, month_start: "2023-12-01", churned_t12m: 2, eligible_avg_t12m: 1.500000000}
+        - {club_id: C01, month_start: "2024-01-01", churned_t12m: 3, eligible_avg_t12m: 1.583333333}

@@ -1,0 +1,288 @@
+version: 2
+
+models:
+  - name: fct_invoices
+    description: >
+      Grain: one row per invoice. Copies int_invoice__outcomes, the single home of the billing rules
+      (metric_definitions.md sections 7.2 to 7.4): billed_amount, collection_outcome (collected, written_off or
+      provisional), first-attempt failure and recovery as separate attributes, and the refund of a collected invoice
+      (refunded_amount is a positive magnitude). Provisional invoices (retries pending at the data end) are billed but
+      neither recognised nor written off and stay outside the recovery-rate denominator. Materialised as a table
+      (marts default): the contract fixes its column types for Tableau and the invoice aggregates read it.
+      Limitations: provisional invoices (retries pending at the data end) are billed but have no outcome yet and stay
+      outside the recovery rate; includes run-in invoices dated from 2022; the invoice carries no recognised amount
+      (see fct_revenue_recognised).
+    config:
+      contract:
+        enforced: true
+    columns:
+      - name: invoice_id
+        description: "Invoice identifier."
+        data_type: string
+        data_tests:
+          - unique
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('stg_invoice')
+                field: invoice_id
+      - name: member_id
+        description: "Member the invoice is issued to."
+        data_type: string
+        data_tests:
+          - not_null
+      - name: membership_id
+        description: "Membership the invoice belongs to."
+        data_type: string
+        data_tests:
+          - not_null
+      - name: invoice_date
+        description: "Date the invoice is issued (billed revenue date, section 7.2)."
+        data_type: date
+        data_tests:
+          - not_null
+      - name: billed_amount
+        description: Sum of the invoice lines.
+        data_type: numeric
+        data_tests:
+          - not_null
+      - name: collection_outcome
+        description: collected, written_off or provisional.
+        data_type: string
+        data_tests:
+          - not_null
+          - accepted_values:
+              arguments:
+                values: [collected, written_off, provisional]
+      - name: is_first_attempt_failed
+        description: "True when the first charge attempt failed."
+        data_type: boolean
+        data_tests:
+          - not_null
+      - name: is_recovered
+        description: Collected after a failed first attempt.
+        data_type: boolean
+        data_tests:
+          - not_null
+      - name: recovered_on_attempt
+        description: Attempt number that collected a recovered invoice; null otherwise.
+        data_type: int64
+      - name: payment_method
+        description: Payment method of the first attempt.
+        data_type: string
+      - name: first_failure_date
+        description: "Date of the earliest failed charge; null when no charge failed."
+        data_type: date
+      - name: collection_date
+        description: "Date of the succeeded charge; null when none succeeded."
+        data_type: date
+      - name: written_off_date
+        description: Date of the last failed attempt of a written-off invoice; null otherwise.
+        data_type: date
+      - name: refunded_amount
+        description: Positive magnitude of the refunds on the invoice; 0 when none.
+        data_type: numeric
+        data_tests:
+          - not_null
+      - name: refund_date
+        description: "Date of the latest refund; null when none."
+        data_type: date
+
+  - name: fct_payments
+    description: >
+      Grain: one row per payment event (charge attempt or refund): the stg_payment columns plus payment_month, the
+      month of attempt_date. Collected revenue by month is the sum of succeeded amounts by attempt_date
+      (metric_definitions.md section 7.3); refund amounts stay negative here. Materialised as a table (marts default):
+      the contract fixes its column types for Tableau and the payment aggregates read it.
+      Limitations: refund amounts are negative and failed charges carry amount 0, so sum only succeeded rows for cash;
+      payment_month follows attempt_date, which for a refund is the refund date.
+    config:
+      contract:
+        enforced: true
+    columns:
+      - name: payment_id
+        description: "Payment event identifier."
+        data_type: string
+        data_tests:
+          - unique
+          - not_null
+      - name: invoice_id
+        description: "Invoice the payment event belongs to."
+        data_type: string
+        data_tests:
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('stg_invoice')
+                field: invoice_id
+      - name: invoice_line_id
+        description: Set on refunds only.
+        data_type: string
+      - name: attempt_number
+        description: "Number of the charge attempt (up to three per invoice)."
+        data_type: int64
+        data_tests:
+          - not_null
+      - name: attempt_date
+        description: "Date of the attempt or of the refund; the date of collected revenue (section 7.3)."
+        data_type: date
+        data_tests:
+          - not_null
+      - name: payment_method
+        description: "direct_debit, card or mb_way."
+        data_type: string
+      - name: payment_type
+        description: "charge or refund."
+        data_type: string
+        data_tests:
+          - not_null
+      - name: status
+        description: "succeeded or failed."
+        data_type: string
+        data_tests:
+          - not_null
+      - name: amount
+        description: "Amount in EUR: 0 on a failed charge, positive on a succeeded charge, negative on a refund."
+        data_type: numeric
+        data_tests:
+          - not_null
+      - name: payment_month
+        description: "First day of the month of attempt_date."
+        data_type: date
+        data_tests:
+          - not_null
+
+  - name: fct_revenue_recognised
+    description: >
+      Grain: one row per invoice line and service month (plus one refund_reversal row per refunded subscription line,
+      in the refund month), full history. Copies int_revenue__recognition_schedule, the single home of the recognition
+      rules (metric_definitions.md section 7.1). Fully additive: recognised_amount sums to the
+      cent over any set of rows. Annual lines keep their 2026 service months so each line conserves over its whole
+      history (Σ = amount, or 0 when written off, provisional or a refunded subscription line); the aggregates filter
+      to the data period. Written-off and provisional invoices have no rows. Materialised as a table (marts default):
+      the contract fixes its column types for Tableau and the revenue aggregates read it.
+      Limitations: keeps service months in 2026 (annual lines issued in 2025), so its total over history,
+      27,891,468.90 EUR, is higher than the recognised revenue limited to the data period; a refunded line nets to
+      zero only over its whole history, so one month can show a negative refund_reversal row.
+    config:
+      contract:
+        enforced: true
+    data_tests:
+      - dbt_utils.unique_combination_of_columns:
+          arguments:
+            combination_of_columns: [invoice_line_id, service_month, recognition_kind]
+    columns:
+      - name: invoice_line_id
+        description: "Invoice line being recognised."
+        data_type: string
+        data_tests:
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('stg_invoice_line')
+                field: invoice_line_id
+      - name: invoice_id
+        description: "Invoice the line belongs to."
+        data_type: string
+        data_tests:
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('stg_invoice')
+                field: invoice_id
+      - name: member_id
+        description: "Member the invoice is issued to."
+        data_type: string
+        data_tests:
+          - not_null
+      - name: home_club_id
+        description: "The member's home club, the revenue attribution (section 0)."
+        data_type: string
+        data_tests:
+          - not_null
+      - name: product_type
+        description: "joining_fee or subscription."
+        data_type: string
+        data_tests:
+          - not_null
+      - name: service_month
+        description: First day of the service month; the refund month for a refund_reversal row.
+        data_type: date
+        data_tests:
+          - not_null
+      - name: recognised_amount
+        description: Recognised revenue in euros; negative on a refund_reversal row.
+        data_type: numeric
+        data_tests:
+          - not_null
+      - name: recognition_kind
+        description: schedule or refund_reversal.
+        data_type: string
+        data_tests:
+          - not_null
+          - accepted_values:
+              arguments:
+                values: [schedule, refund_reversal]
+
+  - name: fct_mrr
+    description: >
+      Grain: one row per membership and month end, 2023-01-31 to 2025-12-31, for memberships active on that day.
+      Copies int_membership__effective_price (metric_definitions.md section 7.5): mrr_amount is the monthly-equivalent
+      effective price of the one subscription line covering the month end (line_amount for monthly plans, line_amount
+      / 12 for annual plans, full NUMERIC precision), joining fees excluded. MRR is price-based, so lines of any
+      invoice outcome count. Additive over memberships at a month end; never summed across month ends. Materialised as
+      a table (marts default): the contract fixes its column types for Tableau and the MRR aggregates read it.
+      Limitations: price-based, not cash-based, so it counts lines of unpaid or later written-off invoices; a
+      month-end snapshot that must not be summed across months, and not equal to the recognised revenue of the month.
+    config:
+      contract:
+        enforced: true
+    data_tests:
+      - dbt_utils.unique_combination_of_columns:
+          arguments:
+            combination_of_columns: [membership_id, month_end]
+    columns:
+      - name: membership_id
+        description: "Membership active on the month end."
+        data_type: string
+        data_tests:
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('stg_membership')
+                field: membership_id
+      - name: member_id
+        description: "Member who holds the membership."
+        data_type: string
+        data_tests:
+          - not_null
+      - name: home_club_id
+        description: "The member's home club, the MRR attribution (section 0)."
+        data_type: string
+        data_tests:
+          - not_null
+      - name: plan_id
+        description: "Plan of the membership."
+        data_type: string
+        data_tests:
+          - not_null
+      - name: month_end
+        description: "Last day of the month; the point in time the membership is active."
+        data_type: date
+        data_tests:
+          - not_null
+      - name: invoice_line_id
+        description: "The subscription invoice line whose service period covers the month end."
+        data_type: string
+        data_tests:
+          - not_null
+      - name: line_amount
+        description: Amount of the covering subscription line, as charged.
+        data_type: numeric
+        data_tests:
+          - not_null
+      - name: mrr_amount
+        description: line_amount for a monthly plan, line_amount / 12 for an annual plan.
+        data_type: numeric
+        data_tests:
+          - not_null

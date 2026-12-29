@@ -1,0 +1,227 @@
+version: 2
+
+models:
+  - name: int_club__calendar
+    description: >
+      Grain: one row per club and calendar day between the project vars calendar_start and calendar_end (default
+      2023-01-01 to 2025-12-31). Open or closed, opening and closing time and day type from the calendar seeds and the
+      club open date. A day is closed on the fixed closure days (a closure wins over a holiday) and before the club
+      open_date; closed rows keep day_type but have null open_time and close_time. Saturday, Sunday and public holidays
+      have day_type weekend. Materialised as a table because it is reused by int_club__hour_slots and the occupancy
+      facts, and its cross join of clubs by days is cheaper to compute once than on every read.
+      metric_definitions.md section: none of its own; it supports sections 8 and 9 (closed days, opening hours) and
+      follows business_rules.md section 3. Limitations: only national public holidays are modelled (no municipal
+      holidays, no Carnival); holidays use weekend hours.
+    data_tests:
+      - dbt_utils.unique_combination_of_columns:
+          arguments:
+            combination_of_columns: [club_id, calendar_date]
+    columns:
+      - name: club_id
+        description: "Club the calendar row belongs to."
+        data_tests:
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('stg_club')
+                field: club_id
+      - name: calendar_date
+        description: "Calendar day, local Lisbon."
+        data_tests:
+          - not_null
+      - name: is_open
+        description: "True when the club is open that day; false on closure days and before the club open_date."
+        data_tests:
+          - not_null
+      - name: day_type
+        description: "weekday, or weekend for Saturday, Sunday and public holidays."
+        data_tests:
+          - not_null
+          - accepted_values:
+              arguments:
+                values: [weekday, weekend]
+      - name: open_time
+        description: Opening time (inclusive); null when the club is closed.
+      - name: close_time
+        description: Closing time (exclusive); null when the club is closed.
+  - name: int_club__hour_slots
+    description: >
+      Grain: one row per club and open hour slot (club_id, slot_start); every hour in [open_time, close_time) of each
+      open calendar day, including slots with no visits. capacity_seconds is max_safe_occupancy x 3600. Closed days and
+      days before a club opens have no rows, so C04 has no slots before 2024-09-01. Materialised as a table because
+      the occupancy facts and aggregates join to it repeatedly and it is the only place the slot rule lives.
+      Capacity-hours rule: metric_definitions.md section 9.
+      Limitations: slots are whole clock hours; capacity is the maximum safe occupancy, not the physical maximum.
+    data_tests:
+      - dbt_utils.unique_combination_of_columns:
+          arguments:
+            combination_of_columns: [club_id, slot_start]
+    columns:
+      - name: club_id
+        description: "Club the slot belongs to."
+        data_tests:
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('stg_club')
+                field: club_id
+      - name: slot_start
+        description: Start of the hour slot, local Lisbon wall-clock time (DATETIME).
+        data_tests:
+          - not_null
+      - name: slot_date
+        description: "Calendar date of the slot, local Lisbon."
+        data_tests:
+          - not_null
+      - name: slot_hour
+        description: "Hour of day of the slot, 0 to 23."
+        data_tests:
+          - not_null
+      - name: capacity_seconds
+        description: Maximum person-seconds the club can hold in the slot (max_safe_occupancy x 3600).
+        data_tests:
+          - not_null
+
+unit_tests:
+  - name: closed_day_is_closed_with_no_times
+    description: 25 December is a fixed closure day, so the club is closed even though it is also a holiday.
+    model: int_club__calendar
+    overrides:
+      vars:
+        calendar_start: "2024-12-25"
+        calendar_end: "2024-12-25"
+    given:
+      - input: ref('stg_club')
+        rows:
+          - {club_id: C01, club_name: Alpha, club_format: flagship, open_date: "2023-01-01", max_safe_occupancy: 100}
+      - input: ref('calendar_closed_days')
+        rows:
+          - {month: 12, day: 25}
+      - input: ref('calendar_public_holidays')
+        rows:
+          - {holiday_date: "2024-12-25"}
+      - input: ref('calendar_opening_hours')
+        rows:
+          - {club_format: flagship, day_type: weekday, open_time: "06:00:00", close_time: "23:00:00"}
+          - {club_format: flagship, day_type: weekend, open_time: "08:00:00", close_time: "20:00:00"}
+    expect:
+      rows:
+        - {club_id: C01, calendar_date: "2024-12-25", is_open: false, day_type: weekend, open_time: null, close_time: null}
+  - name: holiday_uses_weekend_hours
+    description: 25 April 2024 is a Thursday and a public holiday, so the club opens 08:00 to 20:00 with day_type weekend.
+    model: int_club__calendar
+    overrides:
+      vars:
+        calendar_start: "2024-04-25"
+        calendar_end: "2024-04-25"
+    given:
+      - input: ref('stg_club')
+        rows:
+          - {club_id: C01, club_name: Alpha, club_format: flagship, open_date: "2023-01-01", max_safe_occupancy: 100}
+      - input: ref('calendar_closed_days')
+        rows:
+          - {month: 12, day: 25}
+      - input: ref('calendar_public_holidays')
+        rows:
+          - {holiday_date: "2024-04-25"}
+      - input: ref('calendar_opening_hours')
+        rows:
+          - {club_format: flagship, day_type: weekday, open_time: "06:00:00", close_time: "23:00:00"}
+          - {club_format: flagship, day_type: weekend, open_time: "08:00:00", close_time: "20:00:00"}
+    expect:
+      rows:
+        - {club_id: C01, calendar_date: "2024-04-25", is_open: true, day_type: weekend, open_time: "08:00:00", close_time: "20:00:00"}
+  - name: c04_is_closed_before_its_open_date
+    description: C04 opens on 2024-09-01, so 2024-08-31 is closed for C04 while an older club is open.
+    model: int_club__calendar
+    overrides:
+      vars:
+        calendar_start: "2024-08-31"
+        calendar_end: "2024-08-31"
+    given:
+      - input: ref('stg_club')
+        rows:
+          - {club_id: C01, club_name: Alpha, club_format: flagship, open_date: "2023-01-01", max_safe_occupancy: 100}
+          - {club_id: C04, club_name: Delta, club_format: compact, open_date: "2024-09-01", max_safe_occupancy: 60}
+      - input: ref('calendar_closed_days')
+        rows:
+          - {month: 12, day: 25}
+      - input: ref('calendar_public_holidays')
+        rows:
+          - {holiday_date: "2024-04-25"}
+      - input: ref('calendar_opening_hours')
+        rows:
+          - {club_format: compact, day_type: weekday, open_time: "06:00:00", close_time: "22:00:00"}
+          - {club_format: compact, day_type: weekend, open_time: "08:00:00", close_time: "20:00:00"}
+          - {club_format: flagship, day_type: weekday, open_time: "06:00:00", close_time: "23:00:00"}
+          - {club_format: flagship, day_type: weekend, open_time: "08:00:00", close_time: "20:00:00"}
+    expect:
+      rows:
+        - {club_id: C01, calendar_date: "2024-08-31", is_open: true, day_type: weekend, open_time: "08:00:00", close_time: "20:00:00"}
+        - {club_id: C04, calendar_date: "2024-08-31", is_open: false, day_type: weekend, open_time: null, close_time: null}
+
+  - name: slots_cover_every_open_hour_including_quiet_ones
+    description: A flagship open 06:00 to 23:00 on a weekday with no visits at all still has 17 slots, 06:00 to 22:00.
+    model: int_club__hour_slots
+    given:
+      - input: ref('int_club__calendar')
+        rows:
+          - {club_id: C01, calendar_date: "2024-03-12", is_open: true, day_type: weekday, open_time: "06:00:00", close_time: "23:00:00"}
+      - input: ref('stg_club')
+        rows:
+          - {club_id: C01, club_name: Alpha, club_format: flagship, open_date: "2023-01-01", max_safe_occupancy: 100}
+    expect:
+      rows:
+        - {club_id: C01, slot_start: "2024-03-12 06:00:00", slot_date: "2024-03-12", slot_hour: 6, capacity_seconds: 360000}
+        - {club_id: C01, slot_start: "2024-03-12 07:00:00", slot_date: "2024-03-12", slot_hour: 7, capacity_seconds: 360000}
+        - {club_id: C01, slot_start: "2024-03-12 08:00:00", slot_date: "2024-03-12", slot_hour: 8, capacity_seconds: 360000}
+        - {club_id: C01, slot_start: "2024-03-12 09:00:00", slot_date: "2024-03-12", slot_hour: 9, capacity_seconds: 360000}
+        - {club_id: C01, slot_start: "2024-03-12 10:00:00", slot_date: "2024-03-12", slot_hour: 10, capacity_seconds: 360000}
+        - {club_id: C01, slot_start: "2024-03-12 11:00:00", slot_date: "2024-03-12", slot_hour: 11, capacity_seconds: 360000}
+        - {club_id: C01, slot_start: "2024-03-12 12:00:00", slot_date: "2024-03-12", slot_hour: 12, capacity_seconds: 360000}
+        - {club_id: C01, slot_start: "2024-03-12 13:00:00", slot_date: "2024-03-12", slot_hour: 13, capacity_seconds: 360000}
+        - {club_id: C01, slot_start: "2024-03-12 14:00:00", slot_date: "2024-03-12", slot_hour: 14, capacity_seconds: 360000}
+        - {club_id: C01, slot_start: "2024-03-12 15:00:00", slot_date: "2024-03-12", slot_hour: 15, capacity_seconds: 360000}
+        - {club_id: C01, slot_start: "2024-03-12 16:00:00", slot_date: "2024-03-12", slot_hour: 16, capacity_seconds: 360000}
+        - {club_id: C01, slot_start: "2024-03-12 17:00:00", slot_date: "2024-03-12", slot_hour: 17, capacity_seconds: 360000}
+        - {club_id: C01, slot_start: "2024-03-12 18:00:00", slot_date: "2024-03-12", slot_hour: 18, capacity_seconds: 360000}
+        - {club_id: C01, slot_start: "2024-03-12 19:00:00", slot_date: "2024-03-12", slot_hour: 19, capacity_seconds: 360000}
+        - {club_id: C01, slot_start: "2024-03-12 20:00:00", slot_date: "2024-03-12", slot_hour: 20, capacity_seconds: 360000}
+        - {club_id: C01, slot_start: "2024-03-12 21:00:00", slot_date: "2024-03-12", slot_hour: 21, capacity_seconds: 360000}
+        - {club_id: C01, slot_start: "2024-03-12 22:00:00", slot_date: "2024-03-12", slot_hour: 22, capacity_seconds: 360000}
+  - name: weekend_or_holiday_row_has_twelve_slots
+    description: A row with weekend hours 08:00 to 20:00 gives 12 slots, 08:00 to 19:00.
+    model: int_club__hour_slots
+    given:
+      - input: ref('int_club__calendar')
+        rows:
+          - {club_id: C01, calendar_date: "2024-04-25", is_open: true, day_type: weekend, open_time: "08:00:00", close_time: "20:00:00"}
+      - input: ref('stg_club')
+        rows:
+          - {club_id: C01, club_name: Alpha, club_format: flagship, open_date: "2023-01-01", max_safe_occupancy: 100}
+    expect:
+      rows:
+        - {club_id: C01, slot_start: "2024-04-25 08:00:00", slot_date: "2024-04-25", slot_hour: 8, capacity_seconds: 360000}
+        - {club_id: C01, slot_start: "2024-04-25 09:00:00", slot_date: "2024-04-25", slot_hour: 9, capacity_seconds: 360000}
+        - {club_id: C01, slot_start: "2024-04-25 10:00:00", slot_date: "2024-04-25", slot_hour: 10, capacity_seconds: 360000}
+        - {club_id: C01, slot_start: "2024-04-25 11:00:00", slot_date: "2024-04-25", slot_hour: 11, capacity_seconds: 360000}
+        - {club_id: C01, slot_start: "2024-04-25 12:00:00", slot_date: "2024-04-25", slot_hour: 12, capacity_seconds: 360000}
+        - {club_id: C01, slot_start: "2024-04-25 13:00:00", slot_date: "2024-04-25", slot_hour: 13, capacity_seconds: 360000}
+        - {club_id: C01, slot_start: "2024-04-25 14:00:00", slot_date: "2024-04-25", slot_hour: 14, capacity_seconds: 360000}
+        - {club_id: C01, slot_start: "2024-04-25 15:00:00", slot_date: "2024-04-25", slot_hour: 15, capacity_seconds: 360000}
+        - {club_id: C01, slot_start: "2024-04-25 16:00:00", slot_date: "2024-04-25", slot_hour: 16, capacity_seconds: 360000}
+        - {club_id: C01, slot_start: "2024-04-25 17:00:00", slot_date: "2024-04-25", slot_hour: 17, capacity_seconds: 360000}
+        - {club_id: C01, slot_start: "2024-04-25 18:00:00", slot_date: "2024-04-25", slot_hour: 18, capacity_seconds: 360000}
+        - {club_id: C01, slot_start: "2024-04-25 19:00:00", slot_date: "2024-04-25", slot_hour: 19, capacity_seconds: 360000}
+  - name: closed_row_has_no_slots
+    description: A closed calendar row (null times) produces no slot rows, so a closed day and a pre-opening day are empty.
+    model: int_club__hour_slots
+    given:
+      - input: ref('int_club__calendar')
+        rows:
+          - {club_id: C04, calendar_date: "2024-08-31", is_open: false, day_type: weekend, open_time: null, close_time: null}
+      - input: ref('stg_club')
+        rows:
+          - {club_id: C04, club_name: Delta, club_format: compact, open_date: "2024-09-01", max_safe_occupancy: 60}
+    expect:
+      rows: []

@@ -1,0 +1,6 @@
+# Exact pins: the generator must reproduce byte-identical data (see docs/business_rules.md §1).
+# Python 3.13.
+numpy==2.5.4
+pyarrow==26.0.0
+PyYAML==6.0.3
+pytest==9.1.1

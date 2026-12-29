@@ -1,0 +1,9 @@
+# Exact pins for .venv-dbt (dbt + BigQuery tooling). Python 3.13.
+# Kept separate from requirements.txt so the generator's pyarrow pin is never disturbed.
+dbt-core==1.12.6
+dbt-bigquery==1.12.3
+google-cloud-bigquery==3.47.0
+pyarrow==26.0.1
+PyYAML==6.0.3
+sqlfluff==4.5.0
+pytest==9.2.0

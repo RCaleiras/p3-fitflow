@@ -1,0 +1,214 @@
+version: 2
+
+models:
+  - name: dim_date
+    description: >
+      Grain: one row per calendar day from 2022-01-01 to 2026-12-31, so run-in invoice periods that start in 2022 and
+      annual revenue schedules that reach 2026 are covered. Flags public holidays and fixed closure days from the
+      calendar seeds and marks the 2023-01-01 to 2025-12-31 data period. Materialised as a table (marts default): it is
+      small, joined by every fact and aggregate, and the contract fixes its column types for Tableau.
+      metric_definitions.md section: none of its own; it carries the conventions of section 0 (calendar months, data
+      period 2023-01-01 to 2025-12-31); the governing document is business_rules.md sections 1 and 3. Limitations:
+      only national public holidays are flagged; dates outside the data period exist for run-in invoices and 2026
+      revenue schedules only.
+    config:
+      contract:
+        enforced: true
+    data_tests:
+      - dbt_utils.unique_combination_of_columns:
+          arguments:
+            combination_of_columns: [date_day]
+    columns:
+      - name: date_day
+        description: "Calendar day (one row per day, 2022-01-01 to 2026-12-31)."
+        data_type: date
+        data_tests:
+          - not_null
+      - name: month_start
+        description: "First day of the month of date_day."
+        data_type: date
+        data_tests:
+          - not_null
+      - name: month_end
+        description: "Last day of the month of date_day."
+        data_type: date
+        data_tests:
+          - not_null
+      - name: year
+        description: "Calendar year of date_day."
+        data_type: int64
+        data_tests:
+          - not_null
+      - name: iso_weekday
+        description: ISO weekday, 1 = Monday to 7 = Sunday.
+        data_type: int64
+        data_tests:
+          - not_null
+          - accepted_values:
+              arguments:
+                values: [1, 2, 3, 4, 5, 6, 7]
+                quote: false
+      - name: is_public_holiday
+        description: "True on a national public holiday (weekend opening hours apply)."
+        data_type: boolean
+        data_tests:
+          - not_null
+      - name: is_closed_day
+        description: True on the fixed closure days (every year), when all clubs are closed.
+        data_type: boolean
+        data_tests:
+          - not_null
+      - name: is_in_data_period
+        description: True from 2023-01-01 to 2025-12-31, the period the data covers.
+        data_type: boolean
+        data_tests:
+          - not_null
+  - name: dim_club
+    description: >
+      Grain: one row per club. The staging columns plus capacity_seconds_per_hour (max_safe_occupancy x 3600), the
+      person-seconds the club can hold in one open hour. Materialised as a table (marts default): it is tiny and
+      joined by every club-level fact; the contract fixes its column types.
+      metric_definitions.md section: none of its own; the capacity it carries feeds section 9; the governing document
+      is business_rules.md section 2 (clubs). Limitations: none beyond the synthetic data; max_safe_occupancy is a
+      safety capacity, not the physical maximum.
+    config:
+      contract:
+        enforced: true
+    columns:
+      - name: club_id
+        description: "Club identifier (C01 to C04)."
+        data_type: string
+        data_tests:
+          - unique
+          - not_null
+      - name: club_name
+        description: "Club display name."
+        data_type: string
+        data_tests:
+          - not_null
+      - name: club_format
+        description: "flagship, standard or compact; selects the opening-hours pattern."
+        data_type: string
+        data_tests:
+          - not_null
+          - accepted_values:
+              arguments:
+                values: [compact, flagship, standard]
+      - name: open_date
+        description: "Date the club opened."
+        data_type: date
+        data_tests:
+          - not_null
+      - name: max_safe_occupancy
+        description: "Maximum safe occupancy of the club, in people (not the physical maximum)."
+        data_type: int64
+        data_tests:
+          - not_null
+      - name: capacity_seconds_per_hour
+        description: Capacity of one open hour in person-seconds (max_safe_occupancy x 3600).
+        data_type: int64
+        data_tests:
+          - not_null
+  - name: dim_plan
+    description: >
+      Grain: one row per plan. The staging plan columns unchanged. Materialised as a table (marts default): it is
+      tiny and joined by membership and revenue facts; the contract fixes its column types.
+      metric_definitions.md section: none; the governing document is business_rules.md section 4 (plans and pricing).
+      Limitations: base_price is the 2023-2024 list price; the later price list is in stg_plan_price and the price
+      actually charged is on the invoice lines (fct_mrr, fct_revenue_recognised).
+    config:
+      contract:
+        enforced: true
+    columns:
+      - name: plan_id
+        description: "Plan identifier (P01 to P04)."
+        data_type: string
+        data_tests:
+          - unique
+          - not_null
+      - name: plan_name
+        description: "Plan display name."
+        data_type: string
+        data_tests:
+          - not_null
+      - name: billing_period
+        description: "monthly or annual; the annual plan is paid upfront."
+        data_type: string
+        data_tests:
+          - not_null
+      - name: access_scope
+        description: "home_club, or all_clubs for the plan that may enter every open club."
+        data_type: string
+        data_tests:
+          - not_null
+      - name: off_peak_only
+        description: "True when access is limited to the off-peak window."
+        data_type: boolean
+        data_tests:
+          - not_null
+      - name: base_price
+        description: "Base list price in EUR; equals the 2023-2024 list price."
+        data_type: numeric
+        data_tests:
+          - not_null
+  - name: dim_member
+    description: >
+      Grain: one row per member. The staging member columns plus is_run_in (first_join_date before 2023-01-01, a member
+      whose earlier history is not observed), cohort_month (month of first_join_date; null for run-in members) and
+      cohort_label ('pre-2023' for run-in members, otherwise YYYY-MM). dim_member keeps the real first_join_date.
+      Implements the cohort rules of metric_definitions.md section 6. Materialised as a table (marts
+      default): it is joined by the member facts and the contract fixes its column types for Tableau.
+      Limitations: the real first_join_date of a run-in member is kept, but nothing else from before 2023 is observed,
+      so the pre-2023 cohort holds survivors only; home_club_id never changes.
+    config:
+      contract:
+        enforced: true
+    columns:
+      - name: member_id
+        description: "Surrogate member identifier; no names or contact details."
+        data_type: string
+        data_tests:
+          - unique
+          - not_null
+      - name: home_club_id
+        description: "Home club, set at first sign-up and never changed."
+        data_type: string
+        data_tests:
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('stg_club')
+                field: club_id
+      - name: age_band
+        description: "Age band at sign-up: 18-24, 25-34, 35-44, 45-54 or 55+."
+        data_type: string
+        data_tests:
+          - not_null
+      - name: gender
+        description: "female, male or undisclosed."
+        data_type: string
+        data_tests:
+          - not_null
+      - name: acquisition_channel
+        description: "online, walk_in, referral or corporate."
+        data_type: string
+        data_tests:
+          - not_null
+      - name: first_join_date
+        description: "Date of the member's first ever membership (real date, also for run-in members)."
+        data_type: date
+        data_tests:
+          - not_null
+      - name: cohort_month
+        description: Month of first_join_date; null for run-in members.
+        data_type: date
+      - name: cohort_label
+        description: pre-2023 for run-in members, otherwise YYYY-MM.
+        data_type: string
+        data_tests:
+          - not_null
+      - name: is_run_in
+        description: True when first_join_date is before 2023-01-01.
+        data_type: boolean
+        data_tests:
+          - not_null

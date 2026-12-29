@@ -1,0 +1,7 @@
+club_format,day_type,open_time,close_time
+compact,weekday,06:00:00,22:00:00
+compact,weekend,08:00:00,20:00:00
+flagship,weekday,06:00:00,23:00:00
+flagship,weekend,08:00:00,20:00:00
+standard,weekday,06:00:00,23:00:00
+standard,weekend,08:00:00,20:00:00

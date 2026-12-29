@@ -1,0 +1,575 @@
+version: 2
+
+models:
+  - name: int_membership__relationships
+    description: >
+      Grain: one row per membership (every stg_membership.membership_id, including memberships that start before
+      2023). A member's memberships are ordered by start_date; a start more than 30 days after the previous end_date
+      opens a new relationship, while a plan change (gap of 1 day) or any gap of 30 days or less continues it.
+      relationship_start is the first start of the relationship; relationship_end and relationship_end_reason are the
+      end_date and end_reason of its last membership (a null relationship_end is an open relationship).
+      next_start_gap_days is the days from this membership's end to the next membership's start (null when there is no
+      next membership); is_relationship_end marks the last membership of a relationship. Implements the relationship
+      versus activity rule of metric_definitions.md sections 4 and 6: used for churn and retention only,
+      never for active members or member-days. Materialised as a view (intermediates default): it is a cheap window
+      over stg_membership read by fct_member_month alone.
+      Limitations: for run-in members only memberships active from 2023-01-01 exist, so a relationship may start
+      earlier than its first observed membership; a gap that spans the data end (an end in the last 30 days with no
+      rejoin yet) cannot be resolved.
+    data_tests:
+      - dbt_utils.unique_combination_of_columns:
+          arguments:
+            combination_of_columns: [membership_id]
+    columns:
+      - name: membership_id
+        description: "Membership identifier."
+        data_tests:
+          - unique
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('stg_membership')
+                field: membership_id
+      - name: member_id
+        description: "Member who holds the membership."
+        data_tests:
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('stg_member')
+                field: member_id
+      - name: relationship_id
+        description: Member id and the 1-based position of the relationship in the member's history (M1-R1, M1-R2).
+        data_tests:
+          - not_null
+      - name: relationship_start
+        description: start_date of the first membership of the relationship.
+        data_tests:
+          - not_null
+      - name: relationship_end
+        description: end_date of the last membership of the relationship; null while the relationship is open.
+      - name: relationship_end_reason
+        description: end_reason of the last membership of the relationship; null while it is open.
+      - name: next_start_gap_days
+        description: Days from this membership's end_date to the next membership's start_date; null when none follows.
+      - name: is_relationship_end
+        description: True when this is the last membership of its relationship (no start within 30 days follows).
+        data_tests:
+          - not_null
+
+  - name: int_membership__effective_price
+    description: >
+      Grain: one row per membership and month end (2023-01-31 to 2025-12-31) for each membership active on that day
+      (start_date <= month_end <= end_date, a null end_date is open). Joins the subscription invoice line whose
+      service period contains the month end and expresses its price as MRR (metric_definitions.md section 7.5):
+      line_amount for a monthly plan, line_amount / 12 for an annual plan, at full NUMERIC precision (round only in
+      presentation); joining fees are excluded and the line counts whatever its invoice outcome (MRR is price-based,
+      not cash-based). Exactly one line must cover each membership and month end: no line is chosen silently, so a
+      second covering line shows as a duplicate row and the singular test and the unique test fail. Materialised as a
+      view (intermediates default): a cheap join read by fct_mrr alone.
+      Limitations: price-based, not cash-based, so it counts lines of unpaid or later written-off invoices; it relies
+      on exactly one covering line per membership and month end, which its tests enforce.
+    columns:
+      - name: membership_id
+        description: "Membership active on the month end."
+        data_tests:
+          - not_null
+      - name: member_id
+        description: "Member who holds the membership."
+        data_tests:
+          - not_null
+      - name: home_club_id
+        description: "The member's home club, the MRR attribution (section 0)."
+        data_tests:
+          - not_null
+      - name: plan_id
+        description: "Plan of the membership."
+        data_tests:
+          - not_null
+      - name: month_end
+        description: "Last day of the month; the point in time the membership is active."
+        data_tests:
+          - not_null
+      - name: invoice_line_id
+        description: "The subscription invoice line whose service period covers the month end."
+        data_tests:
+          - not_null
+      - name: line_amount
+        description: Amount of the covering subscription line (the price actually charged).
+        data_tests:
+          - not_null
+      - name: mrr_amount
+        description: line_amount for a monthly plan, line_amount / 12 for an annual plan.
+        data_tests:
+          - not_null
+
+  - name: int_member_month__drivers
+    description: >
+      Grain: one row per eligible member-month (member_id, month_start), exactly the rows of fct_member_month with
+      is_eligible = true. Adds the churn drivers of metric_definitions.md section 5a, all measured on
+      measurement_date, the last day of the previous month (the day eligibility is measured): the tenure month and
+      band of the continuous relationship, the plan of the membership active that day, and the recent-attendance
+      band. Tenure month is calendar months from the month of relationship_start to month_start, so a relationship
+      that started on any day of the previous month is in tenure month 1. Materialised as a view (intermediates
+      default): only mart_churn_drivers reads it.
+      Limitations: run-in members may have an unobserved earlier membership, so their tenure is a lower bound (they
+      are flagged is_run_in); in January 2023 the attendance window is before the first published visit, so
+      visits_30d is null and the band is unknown.
+    data_tests:
+      - dbt_utils.unique_combination_of_columns:
+          arguments:
+            combination_of_columns: [member_id, month_start]
+    columns:
+      - name: member_id
+        description: "Eligible member."
+        data_tests:
+          - not_null
+      - name: home_club_id
+        description: "Home club of the member."
+        data_tests:
+          - not_null
+      - name: month_start
+        description: "First day of the churn month M."
+        data_tests:
+          - not_null
+      - name: measurement_date
+        description: "Last day of month M-1, the day every band is measured."
+        data_tests:
+          - not_null
+      - name: tenure_month
+        description: "Calendar months from the month of relationship_start to month_start; 1 or more."
+        data_tests:
+          - not_null
+          - dbt_utils.accepted_range:
+              arguments:
+                min_value: 1
+      - name: tenure_band
+        description: "Band of tenure_month: 1-3, 4-12 or 13+."
+        data_tests:
+          - not_null
+          - accepted_values:
+              arguments:
+                values: ["1-3", "4-12", "13+"]
+      - name: plan_id
+        description: "Plan of the membership active on measurement_date."
+        data_tests:
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('dim_plan')
+                field: plan_id
+      - name: visits_30d
+        description: "Kept visits at any club in the 30 days ending on measurement_date; null for January 2023."
+      - name: attendance_band
+        description: "low (fewer than 3 visits_30d), regular (3 or more) or unknown (January 2023)."
+        data_tests:
+          - not_null
+          - accepted_values:
+              arguments:
+                values: [low, regular, unknown]
+      - name: is_run_in
+        description: "True when the member joined before the data period, so tenure is a lower bound."
+        data_tests:
+          - not_null
+      - name: is_churned
+        description: "Business churn flag of fct_member_month (metric_definitions.md section 4)."
+        data_tests:
+          - not_null
+      - name: churn_type
+        description: "voluntary or payment_failure when is_churned; otherwise null."
+      - name: is_provisional
+        description: "Provisional flag of fct_member_month."
+        data_tests:
+          - not_null
+
+unit_tests:
+  - name: gap_of_30_days_is_not_churn_and_31_is
+    description: >
+      A plan change (gap 1 day) and a gap of exactly 30 days continue the relationship; a gap of 31 days opens a new
+      one, so only the membership before the 31-day gap is a relationship end and carries its reason.
+    model: int_membership__relationships
+    given:
+      - input: ref('stg_membership')
+        rows:
+          - {membership_id: A, member_id: M1, start_date: "2024-01-01", end_date: "2024-01-31", end_reason: plan_change}
+          - {membership_id: B, member_id: M1, start_date: "2024-02-01", end_date: "2024-03-10", end_reason: voluntary}
+          - {membership_id: C, member_id: M1, start_date: "2024-04-09", end_date: "2024-06-30", end_reason: voluntary}
+          - {membership_id: D, member_id: M1, start_date: "2024-07-31", end_date: "2024-09-30", end_reason: payment_failure}
+    expect:
+      rows:
+        - {membership_id: A, member_id: M1, relationship_id: M1-R1, relationship_start: "2024-01-01", relationship_end: "2024-06-30", relationship_end_reason: voluntary, next_start_gap_days: 1, is_relationship_end: false}
+        - {membership_id: B, member_id: M1, relationship_id: M1-R1, relationship_start: "2024-01-01", relationship_end: "2024-06-30", relationship_end_reason: voluntary, next_start_gap_days: 30, is_relationship_end: false}
+        - {membership_id: C, member_id: M1, relationship_id: M1-R1, relationship_start: "2024-01-01", relationship_end: "2024-06-30", relationship_end_reason: voluntary, next_start_gap_days: 31, is_relationship_end: true}
+        - {membership_id: D, member_id: M1, relationship_id: M1-R2, relationship_start: "2024-07-31", relationship_end: "2024-09-30", relationship_end_reason: payment_failure, next_start_gap_days: null, is_relationship_end: true}
+
+  - name: mrr_after_the_price_rise_notice_for_monthly
+    description: >
+      A monthly membership with 30.00 lines before the 2025 notice and a 32.40 line from 2025-01-31: the month end
+      2025-01-31 is covered by the 32.40 line (the new price applies from that day) while 2024-12-31 stays on 30.00,
+      and mrr_amount equals the line amount.
+    model: int_membership__effective_price
+    given:
+      - input: ref('dim_date')
+        rows:
+          - {date_day: "2024-12-31", month_end: "2024-12-31"}
+          - {date_day: "2025-01-31", month_end: "2025-01-31"}
+          - {date_day: "2025-02-28", month_end: "2025-02-28"}
+      - input: ref('stg_membership')
+        rows:
+          - {membership_id: A, member_id: M1, plan_id: P1, start_date: "2024-01-01", end_date: null}
+      - input: ref('stg_member')
+        rows:
+          - {member_id: M1, home_club_id: C01}
+      - input: ref('stg_plan')
+        rows:
+          - {plan_id: P1, billing_period: monthly}
+      - input: ref('stg_invoice')
+        rows:
+          - {invoice_id: I1, member_id: M1, membership_id: A}
+          - {invoice_id: I2, member_id: M1, membership_id: A}
+          - {invoice_id: I3, member_id: M1, membership_id: A}
+      - input: ref('stg_invoice_line')
+        rows:
+          - {invoice_line_id: L1, invoice_id: I1, product_type: subscription, amount: 30.00, period_start: "2024-12-31", period_end: "2025-01-30"}
+          - {invoice_line_id: L2, invoice_id: I2, product_type: subscription, amount: 32.40, period_start: "2025-01-31", period_end: "2025-02-27"}
+          - {invoice_line_id: L3, invoice_id: I3, product_type: subscription, amount: 32.40, period_start: "2025-02-28", period_end: "2025-03-30"}
+    expect:
+      rows:
+        - {membership_id: A, member_id: M1, home_club_id: C01, plan_id: P1, month_end: "2024-12-31", invoice_line_id: L1, line_amount: 30.00, mrr_amount: 30.00}
+        - {membership_id: A, member_id: M1, home_club_id: C01, plan_id: P1, month_end: "2025-01-31", invoice_line_id: L2, line_amount: 32.40, mrr_amount: 32.40}
+        - {membership_id: A, member_id: M1, home_club_id: C01, plan_id: P1, month_end: "2025-02-28", invoice_line_id: L3, line_amount: 32.40, mrr_amount: 32.40}
+
+  - name: mrr_at_renewal_for_annual
+    description: >
+      An annual membership renewing on 2025-02-10: month ends before the renewal use the 360.00 line (mrr 30.00),
+      month ends from the renewal use the +8% line of 388.80 (mrr 32.40); mrr_amount is the line amount divided by 12.
+      A joining fee line whose period (mocked wide, 2025-01-31..2025-02-28) contains both month ends is never a covering line,
+      so it adds no row and no duplicate, and a membership that has ended has no row after its end date.
+    model: int_membership__effective_price
+    given:
+      - input: ref('dim_date')
+        rows:
+          - {date_day: "2025-01-31", month_end: "2025-01-31"}
+          - {date_day: "2025-02-28", month_end: "2025-02-28"}
+          - {date_day: "2025-03-31", month_end: "2025-03-31"}
+      - input: ref('stg_membership')
+        rows:
+          - {membership_id: A, member_id: M1, plan_id: P2, start_date: "2024-02-10", end_date: "2025-03-15"}
+      - input: ref('stg_member')
+        rows:
+          - {member_id: M1, home_club_id: C01}
+      - input: ref('stg_plan')
+        rows:
+          - {plan_id: P2, billing_period: annual}
+      - input: ref('stg_invoice')
+        rows:
+          - {invoice_id: I1, member_id: M1, membership_id: A}
+          - {invoice_id: I2, member_id: M1, membership_id: A}
+      - input: ref('stg_invoice_line')
+        rows:
+          - {invoice_line_id: L0, invoice_id: I1, product_type: joining_fee, amount: 20.00, period_start: "2025-01-31", period_end: "2025-02-28"}
+          - {invoice_line_id: L1, invoice_id: I1, product_type: subscription, amount: 360.00, period_start: "2024-02-10", period_end: "2025-02-09"}
+          - {invoice_line_id: L2, invoice_id: I2, product_type: subscription, amount: 388.80, period_start: "2025-02-10", period_end: "2026-02-09"}
+    expect:
+      rows:
+        - {membership_id: A, month_end: "2025-01-31", invoice_line_id: L1, line_amount: 360.00, mrr_amount: 30.00}
+        - {membership_id: A, month_end: "2025-02-28", invoice_line_id: L2, line_amount: 388.80, mrr_amount: 32.40}
+
+  - name: tenure_month_3_is_band_1_3_and_month_4_is_band_4_12
+    description: >
+      A relationship from 2024-01-15 is in tenure month 3 in April 2024 (band 1-3) and 4 in May (band 4-12).
+    model: int_member_month__drivers
+    given:
+      - input: ref('fct_member_month')
+        rows:
+          - {member_id: M1, home_club_id: C01, month_start: "2024-04-01", is_eligible: true, is_churned: false, churn_type: null, is_provisional: false}
+          - {member_id: M1, home_club_id: C01, month_start: "2024-05-01", is_eligible: true, is_churned: false, churn_type: null, is_provisional: false}
+      - input: ref('stg_membership')
+        rows:
+          - {membership_id: A, member_id: M1, plan_id: P1, start_date: "2024-01-15", end_date: null}
+      - input: ref('int_membership__relationships')
+        rows:
+          - {membership_id: A, member_id: M1, relationship_start: "2024-01-15"}
+      - input: ref('fct_visits')
+        rows: []
+      - input: ref('dim_member')
+        rows:
+          - {member_id: M1, is_run_in: false}
+    expect:
+      rows:
+        - {member_id: M1, month_start: "2024-04-01", tenure_month: 3, tenure_band: "1-3"}
+        - {member_id: M1, month_start: "2024-05-01", tenure_month: 4, tenure_band: "4-12"}
+
+  - name: tenure_month_12_and_13_straddle_the_band_edge
+    description: >
+      A relationship from 2024-01-15 is in tenure month 12 in January 2025 (4-12) and 13 in February 2025 (13+).
+    model: int_member_month__drivers
+    given:
+      - input: ref('fct_member_month')
+        rows:
+          - {member_id: M1, home_club_id: C01, month_start: "2025-01-01", is_eligible: true, is_churned: false, churn_type: null, is_provisional: false}
+          - {member_id: M1, home_club_id: C01, month_start: "2025-02-01", is_eligible: true, is_churned: false, churn_type: null, is_provisional: false}
+      - input: ref('stg_membership')
+        rows:
+          - {membership_id: A, member_id: M1, plan_id: P1, start_date: "2024-01-15", end_date: null}
+      - input: ref('int_membership__relationships')
+        rows:
+          - {membership_id: A, member_id: M1, relationship_start: "2024-01-15"}
+      - input: ref('fct_visits')
+        rows: []
+      - input: ref('dim_member')
+        rows:
+          - {member_id: M1, is_run_in: false}
+    expect:
+      rows:
+        - {member_id: M1, month_start: "2025-01-01", tenure_month: 12, tenure_band: "4-12"}
+        - {member_id: M1, month_start: "2025-02-01", tenure_month: 13, tenure_band: "13+"}
+
+  - name: relationship_started_in_the_previous_month_is_tenure_month_1
+    description: >
+      A start during the month before the churn month is tenure month 1.
+    model: int_member_month__drivers
+    given:
+      - input: ref('fct_member_month')
+        rows:
+          - {member_id: M1, home_club_id: C01, month_start: "2024-04-01", is_eligible: true, is_churned: false, churn_type: null, is_provisional: false}
+      - input: ref('stg_membership')
+        rows:
+          - {membership_id: A, member_id: M1, plan_id: P1, start_date: "2024-03-15", end_date: null}
+      - input: ref('int_membership__relationships')
+        rows:
+          - {membership_id: A, member_id: M1, relationship_start: "2024-03-15"}
+      - input: ref('fct_visits')
+        rows: []
+      - input: ref('dim_member')
+        rows:
+          - {member_id: M1, is_run_in: false}
+    expect:
+      rows:
+        - {member_id: M1, month_start: "2024-04-01", tenure_month: 1, tenure_band: "1-3"}
+
+  - name: relationship_started_on_day_1_of_the_previous_month_is_tenure_month_1
+    description: >
+      A start on the 1st of the previous month is tenure month 1, like any other day of that month (approved option A).
+    model: int_member_month__drivers
+    given:
+      - input: ref('fct_member_month')
+        rows:
+          - {member_id: M1, home_club_id: C01, month_start: "2024-04-01", is_eligible: true, is_churned: false, churn_type: null, is_provisional: false}
+      - input: ref('stg_membership')
+        rows:
+          - {membership_id: A, member_id: M1, plan_id: P1, start_date: "2024-03-01", end_date: null}
+      - input: ref('int_membership__relationships')
+        rows:
+          - {membership_id: A, member_id: M1, relationship_start: "2024-03-01"}
+      - input: ref('fct_visits')
+        rows: []
+      - input: ref('dim_member')
+        rows:
+          - {member_id: M1, is_run_in: false}
+    expect:
+      rows:
+        - {member_id: M1, month_start: "2024-04-01", tenure_month: 1, tenure_band: "1-3"}
+
+  - name: relationship_started_on_day_31_counts_calendar_months
+    description: >
+      A start on 31 January is tenure month 1 in February, 2 in March and 3 in April, although February has no day 31.
+    model: int_member_month__drivers
+    given:
+      - input: ref('fct_member_month')
+        rows:
+          - {member_id: M1, home_club_id: C01, month_start: "2024-02-01", is_eligible: true, is_churned: false, churn_type: null, is_provisional: false}
+          - {member_id: M1, home_club_id: C01, month_start: "2024-03-01", is_eligible: true, is_churned: false, churn_type: null, is_provisional: false}
+          - {member_id: M1, home_club_id: C01, month_start: "2024-04-01", is_eligible: true, is_churned: false, churn_type: null, is_provisional: false}
+      - input: ref('stg_membership')
+        rows:
+          - {membership_id: A, member_id: M1, plan_id: P1, start_date: "2024-01-31", end_date: null}
+      - input: ref('int_membership__relationships')
+        rows:
+          - {membership_id: A, member_id: M1, relationship_start: "2024-01-31"}
+      - input: ref('fct_visits')
+        rows: []
+      - input: ref('dim_member')
+        rows:
+          - {member_id: M1, is_run_in: false}
+    expect:
+      rows:
+        - {member_id: M1, month_start: "2024-02-01", tenure_month: 1, tenure_band: "1-3"}
+        - {member_id: M1, month_start: "2024-03-01", tenure_month: 2, tenure_band: "1-3"}
+        - {member_id: M1, month_start: "2024-04-01", tenure_month: 3, tenure_band: "1-3"}
+
+  - name: february_boundaries_in_leap_and_common_years
+    description: >
+      Starts on the last day of February count the same in a common year (M1, 2025-02-28) and a leap year (M2, 2024-02-29).
+    model: int_member_month__drivers
+    given:
+      - input: ref('fct_member_month')
+        rows:
+          - {member_id: M1, home_club_id: C01, month_start: "2025-03-01", is_eligible: true, is_churned: false, churn_type: null, is_provisional: false}
+          - {member_id: M1, home_club_id: C01, month_start: "2025-04-01", is_eligible: true, is_churned: false, churn_type: null, is_provisional: false}
+          - {member_id: M2, home_club_id: C01, month_start: "2024-03-01", is_eligible: true, is_churned: false, churn_type: null, is_provisional: false}
+          - {member_id: M2, home_club_id: C01, month_start: "2025-03-01", is_eligible: true, is_churned: false, churn_type: null, is_provisional: false}
+      - input: ref('stg_membership')
+        rows:
+          - {membership_id: A, member_id: M1, plan_id: P1, start_date: "2025-02-28", end_date: null}
+          - {membership_id: B, member_id: M2, plan_id: P1, start_date: "2024-02-29", end_date: null}
+      - input: ref('int_membership__relationships')
+        rows:
+          - {membership_id: A, member_id: M1, relationship_start: "2025-02-28"}
+          - {membership_id: B, member_id: M2, relationship_start: "2024-02-29"}
+      - input: ref('fct_visits')
+        rows: []
+      - input: ref('dim_member')
+        rows:
+          - {member_id: M1, is_run_in: false}
+          - {member_id: M2, is_run_in: false}
+    expect:
+      rows:
+        - {member_id: M1, month_start: "2025-03-01", tenure_month: 1, tenure_band: "1-3"}
+        - {member_id: M1, month_start: "2025-04-01", tenure_month: 2, tenure_band: "1-3"}
+        - {member_id: M2, month_start: "2024-03-01", tenure_month: 1, tenure_band: "1-3"}
+        - {member_id: M2, month_start: "2025-03-01", tenure_month: 13, tenure_band: "13+"}
+
+  - name: plan_change_keeps_tenure_and_takes_the_plan_active_on_the_measurement_day
+    description: >
+      The plan changes on 2024-04-01: April uses the plan active on 31 March, May the new one, and tenure does not restart. June is not eligible, so it has no row.
+    model: int_member_month__drivers
+    given:
+      - input: ref('fct_member_month')
+        rows:
+          - {member_id: M1, home_club_id: C01, month_start: "2024-04-01", is_eligible: true, is_churned: false, churn_type: null, is_provisional: false}
+          - {member_id: M1, home_club_id: C01, month_start: "2024-05-01", is_eligible: true, is_churned: true, churn_type: voluntary, is_provisional: false}
+          - {member_id: M1, home_club_id: C01, month_start: "2024-06-01", is_eligible: false, is_churned: false, churn_type: null, is_provisional: false}
+      - input: ref('stg_membership')
+        rows:
+          - {membership_id: A, member_id: M1, plan_id: P1, start_date: "2024-01-10", end_date: "2024-03-31"}
+          - {membership_id: B, member_id: M1, plan_id: P2, start_date: "2024-04-01", end_date: "2024-05-20"}
+      - input: ref('int_membership__relationships')
+        rows:
+          - {membership_id: A, member_id: M1, relationship_start: "2024-01-10"}
+          - {membership_id: B, member_id: M1, relationship_start: "2024-01-10"}
+      - input: ref('fct_visits')
+        rows: []
+      - input: ref('dim_member')
+        rows:
+          - {member_id: M1, is_run_in: false}
+    expect:
+      rows:
+        - {member_id: M1, home_club_id: C01, month_start: "2024-04-01", measurement_date: "2024-03-31", tenure_month: 3, tenure_band: "1-3", plan_id: P1, is_churned: false, churn_type: null}
+        - {member_id: M1, home_club_id: C01, month_start: "2024-05-01", measurement_date: "2024-04-30", tenure_month: 4, tenure_band: "4-12", plan_id: P2, is_churned: true, churn_type: voluntary}
+
+  - name: two_visits_in_30_days_is_low_and_three_is_regular
+    description: >
+      Two visits are low and three are regular; a member with no visit counts 0 and is low, not unknown.
+    model: int_member_month__drivers
+    given:
+      - input: ref('fct_member_month')
+        rows:
+          - {member_id: M1, home_club_id: C01, month_start: "2024-05-01", is_eligible: true, is_churned: false, churn_type: null, is_provisional: false}
+          - {member_id: M2, home_club_id: C01, month_start: "2024-05-01", is_eligible: true, is_churned: false, churn_type: null, is_provisional: false}
+          - {member_id: M3, home_club_id: C01, month_start: "2024-05-01", is_eligible: true, is_churned: false, churn_type: null, is_provisional: false}
+      - input: ref('stg_membership')
+        rows:
+          - {membership_id: A, member_id: M1, plan_id: P1, start_date: "2024-01-10", end_date: null}
+          - {membership_id: B, member_id: M2, plan_id: P1, start_date: "2024-01-10", end_date: null}
+          - {membership_id: C, member_id: M3, plan_id: P1, start_date: "2024-01-10", end_date: null}
+      - input: ref('int_membership__relationships')
+        rows:
+          - {membership_id: A, member_id: M1, relationship_start: "2024-01-10"}
+          - {membership_id: B, member_id: M2, relationship_start: "2024-01-10"}
+          - {membership_id: C, member_id: M3, relationship_start: "2024-01-10"}
+      - input: ref('fct_visits')
+        rows:
+          - {member_id: M1, check_in_date: "2024-04-10"}
+          - {member_id: M1, check_in_date: "2024-04-20"}
+          - {member_id: M2, check_in_date: "2024-04-10"}
+          - {member_id: M2, check_in_date: "2024-04-15"}
+          - {member_id: M2, check_in_date: "2024-04-20"}
+      - input: ref('dim_member')
+        rows:
+          - {member_id: M1, is_run_in: false}
+          - {member_id: M2, is_run_in: false}
+          - {member_id: M3, is_run_in: false}
+    expect:
+      rows:
+        - {member_id: M1, month_start: "2024-05-01", visits_30d: 2, attendance_band: low}
+        - {member_id: M2, month_start: "2024-05-01", visits_30d: 3, attendance_band: regular}
+        - {member_id: M3, month_start: "2024-05-01", visits_30d: 0, attendance_band: low}
+
+  - name: visit_30_days_before_counts_and_31_days_before_does_not
+    description: >
+      For May 2024 the 30-day window is 2024-04-01 to 2024-04-30 inclusive: visits on both edges count, visits on 31 March and 1 May do not.
+    model: int_member_month__drivers
+    given:
+      - input: ref('fct_member_month')
+        rows:
+          - {member_id: M1, home_club_id: C01, month_start: "2024-05-01", is_eligible: true, is_churned: false, churn_type: null, is_provisional: false}
+      - input: ref('stg_membership')
+        rows:
+          - {membership_id: A, member_id: M1, plan_id: P1, start_date: "2024-01-10", end_date: null}
+      - input: ref('int_membership__relationships')
+        rows:
+          - {membership_id: A, member_id: M1, relationship_start: "2024-01-10"}
+      - input: ref('fct_visits')
+        rows:
+          - {member_id: M1, check_in_date: "2024-03-31"}
+          - {member_id: M1, check_in_date: "2024-04-01"}
+          - {member_id: M1, check_in_date: "2024-04-30"}
+          - {member_id: M1, check_in_date: "2024-05-01"}
+      - input: ref('dim_member')
+        rows:
+          - {member_id: M1, is_run_in: false}
+    expect:
+      rows:
+        - {member_id: M1, month_start: "2024-05-01", visits_30d: 2, attendance_band: low}
+
+  - name: january_2023_is_unknown_attendance_with_null_visits
+    description: >
+      January 2023 is measured on 2022-12-31, before the first published visit: null visits and the unknown band. February 2023 has a full window.
+    model: int_member_month__drivers
+    given:
+      - input: ref('fct_member_month')
+        rows:
+          - {member_id: M1, home_club_id: C01, month_start: "2023-01-01", is_eligible: true, is_churned: false, churn_type: null, is_provisional: false}
+          - {member_id: M1, home_club_id: C01, month_start: "2023-02-01", is_eligible: true, is_churned: false, churn_type: null, is_provisional: false}
+      - input: ref('stg_membership')
+        rows:
+          - {membership_id: A, member_id: M1, plan_id: P1, start_date: "2022-10-10", end_date: null}
+      - input: ref('int_membership__relationships')
+        rows:
+          - {membership_id: A, member_id: M1, relationship_start: "2022-10-10"}
+      - input: ref('fct_visits')
+        rows:
+          - {member_id: M1, check_in_date: "2023-01-02"}
+          - {member_id: M1, check_in_date: "2023-01-10"}
+          - {member_id: M1, check_in_date: "2023-01-31"}
+      - input: ref('dim_member')
+        rows:
+          - {member_id: M1, is_run_in: true}
+    expect:
+      rows:
+        - {member_id: M1, month_start: "2023-01-01", visits_30d: null, attendance_band: unknown}
+        - {member_id: M1, month_start: "2023-02-01", visits_30d: 3, attendance_band: regular}
+
+  - name: run_in_member_is_banded_on_its_observed_relationship_start_and_flagged
+    description: >
+      A run-in member is banded on the observed relationship start (a lower bound on tenure) and flagged is_run_in.
+    model: int_member_month__drivers
+    given:
+      - input: ref('fct_member_month')
+        rows:
+          - {member_id: M1, home_club_id: C01, month_start: "2023-02-01", is_eligible: true, is_churned: false, churn_type: null, is_provisional: false}
+      - input: ref('stg_membership')
+        rows:
+          - {membership_id: A, member_id: M1, plan_id: P1, start_date: "2022-10-10", end_date: null}
+      - input: ref('int_membership__relationships')
+        rows:
+          - {membership_id: A, member_id: M1, relationship_start: "2022-10-10"}
+      - input: ref('fct_visits')
+        rows: []
+      - input: ref('dim_member')
+        rows:
+          - {member_id: M1, is_run_in: true}
+    expect:
+      rows:
+        - {member_id: M1, month_start: "2023-02-01", tenure_month: 4, tenure_band: "4-12", is_run_in: true}

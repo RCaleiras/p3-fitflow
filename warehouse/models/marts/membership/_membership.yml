@@ -1,0 +1,446 @@
+version: 2
+
+models:
+  - name: fct_member_month
+    description: >
+      Grain: one row per member and month, from the later of the month of the member's first membership start and
+      2023-01 to 2025-12; rows stay after a member leaves. Implements metric_definitions.md sections 0 to
+      6. Activity (is_active_month_end, active_member_days) follows membership intervals only: a gap of 30
+      days or less is not activity, and member-days are clipped to 2023-01-01..2025-12-31 (a null end_date counts to
+      2025-12-31). Churn and retention follow the relationship from int_membership__relationships. Rates are never
+      stored: aggregates sum is_eligible, is_churned and is_retained. is_churned_g3_algorithm is for reconciliation
+      only and must stay out of the business marts. Materialised as a table (marts default): it feeds
+      every membership aggregate and the contract fixes its column types for Tableau.
+      Limitations: December 2025 churn is provisional (is_provisional); is_churned_g3_algorithm is reconciliation-only
+      and must not reach any business mart; for run-in members only memberships active from 2023-01-01 are observed,
+      so the predecessor of their first observed start is unobservable and is inferred: it ended on 2022-12-31 at the
+      latest, so a first observed start on or after 2023-01-31 follows a gap of more than 30 days and counts as a
+      reactivation, while a first observed start from
+      2023-01-01 to 2023-01-30 could follow a gap of 30 days or less and stays unclassified (is_start_unclassified);
+      a gap that spans the data end cannot be resolved for retention.
+    config:
+      contract:
+        enforced: true
+    data_tests:
+      - dbt_utils.unique_combination_of_columns:
+          arguments:
+            combination_of_columns: [member_id, month_start]
+    columns:
+      - name: member_id
+        description: "Member the row describes."
+        data_type: string
+        data_tests:
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('dim_member')
+                field: member_id
+      - name: home_club_id
+        description: The member's home club, throughout.
+        data_type: string
+        data_tests:
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('stg_club')
+                field: club_id
+      - name: month_start
+        description: "First day of the calendar month."
+        data_type: date
+        data_tests:
+          - not_null
+      - name: is_active_month_end
+        description: Active on the month's last day (end_date inclusive); a gap is not activity.
+        data_type: boolean
+        data_tests:
+          - not_null
+      - name: active_member_days
+        description: Days of the month covered by memberships, clipped to the data period.
+        data_type: int64
+        data_tests:
+          - not_null
+          - dbt_utils.accepted_range:
+              arguments:
+                min_value: 0
+                max_value: 31
+      - name: is_eligible
+        description: Active on the last day of the previous month (churn denominator).
+        data_type: boolean
+        data_tests:
+          - not_null
+      - name: is_churned
+        description: Eligible and the relationship ends in the month with reason voluntary or payment_failure (section 4). December 2025 is provisional.
+        data_type: boolean
+        data_tests:
+          - not_null
+      - name: churn_type
+        description: voluntary or payment_failure when is_churned, otherwise null.
+        data_type: string
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: [voluntary, payment_failure]
+      - name: is_churned_g3_algorithm
+        description: "Reconciliation only: the validate_dataset.py churn algorithm. Excluded from every aggregate and business mart."
+        data_type: boolean
+        data_tests:
+          - not_null
+      - name: is_new
+        description: first_join_date falls in the month; never true for run-in members.
+        data_type: boolean
+        data_tests:
+          - not_null
+      - name: is_reactivation
+        description: >
+          A membership starts in the month after a gap of more than 30 days. For a run-in member's first observed
+          start the previous end is unobservable and is taken as 2022-12-31 at the latest, so a start on or after
+          2023-01-31 counts as a reactivation.
+        data_type: boolean
+        data_tests:
+          - not_null
+      - name: is_start_unclassified
+        description: >
+          A run-in member's first observed membership starts in the month, from 2023-01-01 to 2023-01-30, and its
+          predecessor is unobservable, so the gap could be 30 days or less: neither new nor reactivation. Later
+          run-in first starts are reactivations.
+        data_type: boolean
+        data_tests:
+          - not_null
+      - name: cancellation_requests
+        description: Memberships whose cancel_requested_date is in the month.
+        data_type: int64
+        data_tests:
+          - not_null
+      - name: cohort_label
+        description: pre-2023 or YYYY-MM.
+        data_type: string
+        data_tests:
+          - not_null
+      - name: cohort_age
+        description: Months from the cohort month; null for pre-2023 run-in members.
+        data_type: int64
+      - name: is_retained
+        description: Active on the month's last day or inside a gap of 30 days or less on that day; false when the gap is unresolved at the data end.
+        data_type: boolean
+        data_tests:
+          - not_null
+      - name: is_provisional
+        description: "True for every December 2025 row (provisional churn) and for unresolved retention gaps that run past the data end."
+        data_type: boolean
+        data_tests:
+          - not_null
+unit_tests:
+  - name: plan_change_is_not_churn
+    description: >
+      M1 changes plan at the end of March and again on 2024-05-20, then leaves voluntarily on 2024-06-15: no churn in
+      March to May, churn only in June (also for the G3 flag, which follows the plan-change chain to its terminal
+      membership). M2 changes plan on 2024-04-30 and leaves voluntarily on 2024-05-20: churn in May for both flags
+      (positive path of the chain-following branch).
+    model: fct_member_month
+    given:
+      - input: ref('dim_date')
+        rows:
+          - {date_day: "2024-03-01", month_start: "2024-03-01", month_end: "2024-03-31"}
+          - {date_day: "2024-04-01", month_start: "2024-04-01", month_end: "2024-04-30"}
+          - {date_day: "2024-05-01", month_start: "2024-05-01", month_end: "2024-05-31"}
+          - {date_day: "2024-06-01", month_start: "2024-06-01", month_end: "2024-06-30"}
+          - {date_day: "2024-07-01", month_start: "2024-07-01", month_end: "2024-07-31"}
+      - input: ref('dim_member')
+        rows:
+          - {member_id: M1, home_club_id: C01, first_join_date: "2023-06-15", cohort_month: "2023-06-01", cohort_label: "2023-06", is_run_in: false}
+          - {member_id: M2, home_club_id: C01, first_join_date: "2023-08-01", cohort_month: "2023-08-01", cohort_label: "2023-08", is_run_in: false}
+      - input: ref('stg_membership')
+        rows:
+          - {membership_id: A, member_id: M1, start_date: "2023-06-15", end_date: "2024-03-31", end_reason: plan_change}
+          - {membership_id: B, member_id: M1, start_date: "2024-04-01", end_date: "2024-05-20", end_reason: plan_change}
+          - {membership_id: C, member_id: M1, start_date: "2024-05-21", end_date: "2024-06-15", end_reason: voluntary}
+          - {membership_id: A2, member_id: M2, start_date: "2023-08-01", end_date: "2024-04-30", end_reason: plan_change}
+          - {membership_id: B2, member_id: M2, start_date: "2024-05-01", end_date: "2024-05-20", end_reason: voluntary}
+      - input: ref('int_membership__relationships')
+        rows:
+          - {membership_id: A, member_id: M1, relationship_id: M1-R1, relationship_start: "2023-06-15", relationship_end: "2024-06-15", relationship_end_reason: voluntary, next_start_gap_days: 1, is_relationship_end: false}
+          - {membership_id: B, member_id: M1, relationship_id: M1-R1, relationship_start: "2023-06-15", relationship_end: "2024-06-15", relationship_end_reason: voluntary, next_start_gap_days: 1, is_relationship_end: false}
+          - {membership_id: C, member_id: M1, relationship_id: M1-R1, relationship_start: "2023-06-15", relationship_end: "2024-06-15", relationship_end_reason: voluntary, next_start_gap_days: null, is_relationship_end: true}
+          - {membership_id: A2, member_id: M2, relationship_id: M2-R1, relationship_start: "2023-08-01", relationship_end: "2024-05-20", relationship_end_reason: voluntary, next_start_gap_days: 1, is_relationship_end: false}
+          - {membership_id: B2, member_id: M2, relationship_id: M2-R1, relationship_start: "2023-08-01", relationship_end: "2024-05-20", relationship_end_reason: voluntary, next_start_gap_days: null, is_relationship_end: true}
+    expect:
+      rows:
+        - {member_id: M1, month_start: "2024-03-01", is_eligible: true, is_churned: false, churn_type: null, is_churned_g3_algorithm: false}
+        - {member_id: M1, month_start: "2024-04-01", is_eligible: true, is_churned: false, churn_type: null, is_churned_g3_algorithm: false}
+        - {member_id: M1, month_start: "2024-05-01", is_eligible: true, is_churned: false, churn_type: null, is_churned_g3_algorithm: false}
+        - {member_id: M1, month_start: "2024-06-01", is_eligible: true, is_churned: true, churn_type: voluntary, is_churned_g3_algorithm: true}
+        - {member_id: M1, month_start: "2024-07-01", is_eligible: false, is_churned: false, churn_type: null, is_churned_g3_algorithm: false}
+        - {member_id: M2, month_start: "2024-03-01", is_eligible: true, is_churned: false, churn_type: null, is_churned_g3_algorithm: false}
+        - {member_id: M2, month_start: "2024-04-01", is_eligible: true, is_churned: false, churn_type: null, is_churned_g3_algorithm: false}
+        - {member_id: M2, month_start: "2024-05-01", is_eligible: true, is_churned: true, churn_type: voluntary, is_churned_g3_algorithm: true}
+        - {member_id: M2, month_start: "2024-06-01", is_eligible: false, is_churned: false, churn_type: null, is_churned_g3_algorithm: false}
+        - {member_id: M2, month_start: "2024-07-01", is_eligible: false, is_churned: false, churn_type: null, is_churned_g3_algorithm: false}
+  - name: payment_failure_churn_is_in_the_month_of_the_backdated_end
+    description: A payment-failure end dated 2024-05-10 (backdated into May) is churn in May with churn_type payment_failure, not in the month the failure was found.
+    model: fct_member_month
+    given:
+      - input: ref('dim_date')
+        rows:
+          - {date_day: "2024-04-01", month_start: "2024-04-01", month_end: "2024-04-30"}
+          - {date_day: "2024-05-01", month_start: "2024-05-01", month_end: "2024-05-31"}
+          - {date_day: "2024-06-01", month_start: "2024-06-01", month_end: "2024-06-30"}
+      - input: ref('dim_member')
+        rows:
+          - {member_id: M1, home_club_id: C01, first_join_date: "2023-06-15", cohort_month: "2023-06-01", cohort_label: "2023-06", is_run_in: false}
+      - input: ref('stg_membership')
+        rows:
+          - {membership_id: A, member_id: M1, start_date: "2023-06-15", end_date: "2024-05-10", end_reason: payment_failure}
+      - input: ref('int_membership__relationships')
+        rows:
+          - {membership_id: A, member_id: M1, relationship_id: M1-R1, relationship_start: "2023-06-15", relationship_end: "2024-05-10", relationship_end_reason: payment_failure, next_start_gap_days: null, is_relationship_end: true}
+    expect:
+      rows:
+        - {member_id: M1, month_start: "2024-04-01", is_eligible: true, is_churned: false, churn_type: null, is_churned_g3_algorithm: false, is_active_month_end: true, active_member_days: 30}
+        - {member_id: M1, month_start: "2024-05-01", is_eligible: true, is_churned: true, churn_type: payment_failure, is_churned_g3_algorithm: true, is_active_month_end: false, active_member_days: 10}
+        - {member_id: M1, month_start: "2024-06-01", is_eligible: false, is_churned: false, churn_type: null, is_churned_g3_algorithm: false, is_active_month_end: false, active_member_days: 0}
+  - name: rejoin_within_30_days_that_ends_in_the_same_month_is_churn_by_definition_but_not_by_g3
+    description: >
+      A member eligible in May leaves voluntarily on 2024-05-05, rejoins on 2024-05-20 (gap 15 days) and that rejoin
+      ends on 2024-05-28 voluntary (cooling-off). By metric_definitions.md section 4 the relationship ends in May, so
+      is_churned is true; the G3 algorithm sees a rejoin within 30 days after the first end and never counts it.
+    model: fct_member_month
+    given:
+      - input: ref('dim_date')
+        rows:
+          - {date_day: "2024-05-01", month_start: "2024-05-01", month_end: "2024-05-31"}
+      - input: ref('dim_member')
+        rows:
+          - {member_id: M1, home_club_id: C01, first_join_date: "2023-06-15", cohort_month: "2023-06-01", cohort_label: "2023-06", is_run_in: false}
+      - input: ref('stg_membership')
+        rows:
+          - {membership_id: A, member_id: M1, start_date: "2023-06-15", end_date: "2024-05-05", end_reason: voluntary}
+          - {membership_id: B, member_id: M1, start_date: "2024-05-20", end_date: "2024-05-28", end_reason: voluntary}
+      - input: ref('int_membership__relationships')
+        rows:
+          - {membership_id: A, member_id: M1, relationship_id: M1-R1, relationship_start: "2023-06-15", relationship_end: "2024-05-28", relationship_end_reason: voluntary, next_start_gap_days: 15, is_relationship_end: false}
+          - {membership_id: B, member_id: M1, relationship_id: M1-R1, relationship_start: "2023-06-15", relationship_end: "2024-05-28", relationship_end_reason: voluntary, next_start_gap_days: null, is_relationship_end: true}
+    expect:
+      rows:
+        - {member_id: M1, month_start: "2024-05-01", is_eligible: true, is_churned: true, churn_type: voluntary, is_churned_g3_algorithm: false, is_reactivation: false}
+  - name: scheduled_end_after_data_end_is_not_churn_and_days_stop_at_2025_12_31
+    description: A cancellation requested in 2025 for an end_date of 2026-02-15 gives no churn in the data period (no 2026 rows) and only 31 member-days in December 2025.
+    model: fct_member_month
+    given:
+      - input: ref('dim_date')
+        rows:
+          - {date_day: "2025-11-01", month_start: "2025-11-01", month_end: "2025-11-30"}
+          - {date_day: "2025-12-01", month_start: "2025-12-01", month_end: "2025-12-31"}
+          - {date_day: "2026-01-01", month_start: "2026-01-01", month_end: "2026-01-31"}
+      - input: ref('dim_member')
+        rows:
+          - {member_id: M1, home_club_id: C01, first_join_date: "2025-01-10", cohort_month: "2025-01-01", cohort_label: "2025-01", is_run_in: false}
+      - input: ref('stg_membership')
+        rows:
+          - {membership_id: A, member_id: M1, start_date: "2025-01-10", cancel_requested_date: "2025-12-20", end_date: "2026-02-15", end_reason: voluntary}
+      - input: ref('int_membership__relationships')
+        rows:
+          - {membership_id: A, member_id: M1, relationship_id: M1-R1, relationship_start: "2025-01-10", relationship_end: "2026-02-15", relationship_end_reason: voluntary, next_start_gap_days: null, is_relationship_end: true}
+    expect:
+      rows:
+        - {member_id: M1, month_start: "2025-11-01", is_active_month_end: true, active_member_days: 30, is_eligible: true, is_churned: false, is_churned_g3_algorithm: false, cancellation_requests: 0, is_provisional: false, churn_type: null}
+        - {member_id: M1, month_start: "2025-12-01", is_active_month_end: true, active_member_days: 31, is_eligible: true, is_churned: false, is_churned_g3_algorithm: false, cancellation_requests: 1, is_provisional: true, churn_type: null}
+  - name: run_in_member_is_eligible_in_january_2023_and_in_pre_2023_cohort_and_never_new
+    description: A member who joined 2022-03-10 and is active on 2022-12-31 is eligible in 2023-01, has 31 member-days (clipped to 2023-01-01), cohort_label pre-2023, null cohort_age and is not new.
+    model: fct_member_month
+    given:
+      - input: ref('dim_date')
+        rows:
+          - {date_day: "2023-01-01", month_start: "2023-01-01", month_end: "2023-01-31"}
+          - {date_day: "2023-02-01", month_start: "2023-02-01", month_end: "2023-02-28"}
+      - input: ref('dim_member')
+        rows:
+          - {member_id: M1, home_club_id: C01, first_join_date: "2022-03-10", cohort_month: null, cohort_label: pre-2023, is_run_in: true}
+      - input: ref('stg_membership')
+        rows:
+          - {membership_id: A, member_id: M1, start_date: "2022-03-10", end_date: null, end_reason: null}
+      - input: ref('int_membership__relationships')
+        rows:
+          - {membership_id: A, member_id: M1, relationship_id: M1-R1, relationship_start: "2022-03-10", relationship_end: null, relationship_end_reason: null, next_start_gap_days: null, is_relationship_end: true}
+    expect:
+      rows:
+        - {member_id: M1, month_start: "2023-01-01", is_eligible: true, active_member_days: 31, cohort_label: pre-2023, cohort_age: null, is_new: false, is_reactivation: false, is_start_unclassified: false, is_retained: true}
+        - {member_id: M1, month_start: "2023-02-01", is_eligible: true, active_member_days: 28, cohort_label: pre-2023, cohort_age: null, is_new: false, is_reactivation: false, is_start_unclassified: false, is_retained: true}
+  - name: gap_is_not_activity_but_is_retained
+    description: A 20-day gap spanning the end of April gives no member-days for the gap and is_active_month_end false, but the member is retained, not churned, and the later start is not a reactivation.
+    model: fct_member_month
+    given:
+      - input: ref('dim_date')
+        rows:
+          - {date_day: "2024-04-01", month_start: "2024-04-01", month_end: "2024-04-30"}
+          - {date_day: "2024-05-01", month_start: "2024-05-01", month_end: "2024-05-31"}
+      - input: ref('dim_member')
+        rows:
+          - {member_id: M1, home_club_id: C01, first_join_date: "2023-06-15", cohort_month: "2023-06-01", cohort_label: "2023-06", is_run_in: false}
+      - input: ref('stg_membership')
+        rows:
+          - {membership_id: A, member_id: M1, start_date: "2023-06-15", end_date: "2024-04-20", end_reason: voluntary}
+          - {membership_id: B, member_id: M1, start_date: "2024-05-10", end_date: null, end_reason: null}
+      - input: ref('int_membership__relationships')
+        rows:
+          - {membership_id: A, member_id: M1, relationship_id: M1-R1, relationship_start: "2023-06-15", relationship_end: null, relationship_end_reason: null, next_start_gap_days: 20, is_relationship_end: false}
+          - {membership_id: B, member_id: M1, relationship_id: M1-R1, relationship_start: "2023-06-15", relationship_end: null, relationship_end_reason: null, next_start_gap_days: null, is_relationship_end: true}
+    expect:
+      rows:
+        - {member_id: M1, month_start: "2024-04-01", is_active_month_end: false, active_member_days: 20, is_churned: false, is_retained: true, is_reactivation: false, is_eligible: true, cohort_age: 10}
+        - {member_id: M1, month_start: "2024-05-01", is_active_month_end: true, active_member_days: 22, is_churned: false, is_retained: true, is_reactivation: false, is_eligible: false, cohort_age: 11}
+  - name: cancellation_request_counted_in_its_request_month
+    description: A cancellation requested on 2024-03-25 for an end on 2024-05-10 counts in March (the request month), not in May.
+    model: fct_member_month
+    given:
+      - input: ref('dim_date')
+        rows:
+          - {date_day: "2024-03-01", month_start: "2024-03-01", month_end: "2024-03-31"}
+          - {date_day: "2024-04-01", month_start: "2024-04-01", month_end: "2024-04-30"}
+          - {date_day: "2024-05-01", month_start: "2024-05-01", month_end: "2024-05-31"}
+      - input: ref('dim_member')
+        rows:
+          - {member_id: M1, home_club_id: C01, first_join_date: "2023-06-15", cohort_month: "2023-06-01", cohort_label: "2023-06", is_run_in: false}
+      - input: ref('stg_membership')
+        rows:
+          - {membership_id: A, member_id: M1, start_date: "2023-06-15", cancel_requested_date: "2024-03-25", end_date: "2024-05-10", end_reason: voluntary}
+      - input: ref('int_membership__relationships')
+        rows:
+          - {membership_id: A, member_id: M1, relationship_id: M1-R1, relationship_start: "2023-06-15", relationship_end: "2024-05-10", relationship_end_reason: voluntary, next_start_gap_days: null, is_relationship_end: true}
+    expect:
+      rows:
+        - {member_id: M1, month_start: "2024-03-01", cancellation_requests: 1, is_churned: false, churn_type: null}
+        - {member_id: M1, month_start: "2024-04-01", cancellation_requests: 0, is_churned: false, churn_type: null}
+        - {member_id: M1, month_start: "2024-05-01", cancellation_requests: 0, is_churned: true, churn_type: voluntary}
+  - name: rows_continue_after_a_member_leaves
+    description: After a voluntary end in March the member keeps one row per month to the end of the period, inactive, with zero member-days and no further churn.
+    model: fct_member_month
+    given:
+      - input: ref('dim_date')
+        rows:
+          - {date_day: "2025-02-01", month_start: "2025-02-01", month_end: "2025-02-28"}
+          - {date_day: "2025-03-01", month_start: "2025-03-01", month_end: "2025-03-31"}
+          - {date_day: "2025-04-01", month_start: "2025-04-01", month_end: "2025-04-30"}
+          - {date_day: "2025-12-01", month_start: "2025-12-01", month_end: "2025-12-31"}
+      - input: ref('dim_member')
+        rows:
+          - {member_id: M1, home_club_id: C01, first_join_date: "2025-02-10", cohort_month: "2025-02-01", cohort_label: "2025-02", is_run_in: false}
+      - input: ref('stg_membership')
+        rows:
+          - {membership_id: A, member_id: M1, start_date: "2025-02-10", end_date: "2025-03-15", end_reason: voluntary}
+      - input: ref('int_membership__relationships')
+        rows:
+          - {membership_id: A, member_id: M1, relationship_id: M1-R1, relationship_start: "2025-02-10", relationship_end: "2025-03-15", relationship_end_reason: voluntary, next_start_gap_days: null, is_relationship_end: true}
+    expect:
+      rows:
+        - {member_id: M1, month_start: "2025-02-01", is_eligible: false, is_new: true, active_member_days: 19, is_active_month_end: true, is_churned: false, churn_type: null, is_retained: true, is_provisional: false}
+        - {member_id: M1, month_start: "2025-03-01", is_eligible: true, is_new: false, active_member_days: 15, is_active_month_end: false, is_churned: true, churn_type: voluntary, is_retained: false, is_provisional: false}
+        - {member_id: M1, month_start: "2025-04-01", is_eligible: false, is_new: false, active_member_days: 0, is_active_month_end: false, is_churned: false, churn_type: null, is_retained: false, is_provisional: false}
+        - {member_id: M1, month_start: "2025-12-01", is_eligible: false, is_new: false, active_member_days: 0, is_active_month_end: false, is_churned: false, churn_type: null, is_retained: false, is_provisional: true}
+  - name: gap_of_31_days_is_churn_and_reactivation_and_30_is_neither
+    description: >
+      Two members leave voluntarily on 2024-03-10. M1 restarts 31 days later (2024-04-10): churn in March for both
+      flags and a reactivation in April. M2 restarts 30 days later (2024-04-09): no churn and no reactivation.
+    model: fct_member_month
+    given:
+      - input: ref('dim_date')
+        rows:
+          - {date_day: "2024-03-01", month_start: "2024-03-01", month_end: "2024-03-31"}
+          - {date_day: "2024-04-01", month_start: "2024-04-01", month_end: "2024-04-30"}
+      - input: ref('dim_member')
+        rows:
+          - {member_id: M1, home_club_id: C01, first_join_date: "2023-06-15", cohort_month: "2023-06-01", cohort_label: "2023-06", is_run_in: false}
+          - {member_id: M2, home_club_id: C01, first_join_date: "2023-06-15", cohort_month: "2023-06-01", cohort_label: "2023-06", is_run_in: false}
+      - input: ref('stg_membership')
+        rows:
+          - {membership_id: A, member_id: M1, start_date: "2023-06-15", end_date: "2024-03-10", end_reason: voluntary}
+          - {membership_id: B, member_id: M1, start_date: "2024-04-10", end_date: null, end_reason: null}
+          - {membership_id: A2, member_id: M2, start_date: "2023-06-15", end_date: "2024-03-10", end_reason: voluntary}
+          - {membership_id: B2, member_id: M2, start_date: "2024-04-09", end_date: null, end_reason: null}
+      - input: ref('int_membership__relationships')
+        rows:
+          - {membership_id: A, member_id: M1, relationship_id: M1-R1, relationship_start: "2023-06-15", relationship_end: "2024-03-10", relationship_end_reason: voluntary, next_start_gap_days: 31, is_relationship_end: true}
+          - {membership_id: B, member_id: M1, relationship_id: M1-R2, relationship_start: "2024-04-10", relationship_end: null, relationship_end_reason: null, next_start_gap_days: null, is_relationship_end: true}
+          - {membership_id: A2, member_id: M2, relationship_id: M2-R1, relationship_start: "2023-06-15", relationship_end: null, relationship_end_reason: null, next_start_gap_days: 30, is_relationship_end: false}
+          - {membership_id: B2, member_id: M2, relationship_id: M2-R1, relationship_start: "2023-06-15", relationship_end: null, relationship_end_reason: null, next_start_gap_days: null, is_relationship_end: true}
+    expect:
+      rows:
+        - {member_id: M1, month_start: "2024-03-01", is_eligible: true, is_churned: true, churn_type: voluntary, is_churned_g3_algorithm: true, is_reactivation: false}
+        - {member_id: M1, month_start: "2024-04-01", is_eligible: false, is_churned: false, churn_type: null, is_churned_g3_algorithm: false, is_reactivation: true}
+        - {member_id: M2, month_start: "2024-03-01", is_eligible: true, is_churned: false, churn_type: null, is_churned_g3_algorithm: false, is_reactivation: false}
+        - {member_id: M2, month_start: "2024-04-01", is_eligible: false, is_churned: false, churn_type: null, is_churned_g3_algorithm: false, is_reactivation: false}
+  - name: unresolved_retention_gap_at_data_end_is_provisional_and_not_retained
+    description: A membership ends 2025-12-10 with no next start, so the 30-day gap runs past the data end. December 2025 is not retained and is provisional (also churn, provisional by month); November is retained and not provisional.
+    model: fct_member_month
+    given:
+      - input: ref('dim_date')
+        rows:
+          - {date_day: "2025-11-01", month_start: "2025-11-01", month_end: "2025-11-30"}
+          - {date_day: "2025-12-01", month_start: "2025-12-01", month_end: "2025-12-31"}
+      - input: ref('dim_member')
+        rows:
+          - {member_id: M1, home_club_id: C01, first_join_date: "2023-06-15", cohort_month: "2023-06-01", cohort_label: "2023-06", is_run_in: false}
+      - input: ref('stg_membership')
+        rows:
+          - {membership_id: A, member_id: M1, start_date: "2023-06-15", end_date: "2025-12-10", end_reason: voluntary}
+      - input: ref('int_membership__relationships')
+        rows:
+          - {membership_id: A, member_id: M1, relationship_id: M1-R1, relationship_start: "2023-06-15", relationship_end: "2025-12-10", relationship_end_reason: voluntary, next_start_gap_days: null, is_relationship_end: true}
+    expect:
+      rows:
+        - {member_id: M1, month_start: "2025-11-01", is_retained: true, is_provisional: false, is_churned: false}
+        - {member_id: M1, month_start: "2025-12-01", is_retained: false, is_provisional: true, is_churned: true}
+  - name: run_in_first_observed_start_beyond_the_gap_threshold_is_a_reactivation
+    description: >
+      Two run-in members (first_join_date in 2022) whose first observed membership starts after 2023-01-01. M1 starts
+      on 2023-03-15 and M2 on 2023-01-31, the first day that is provably more than 30 days after the latest possible
+      end of the unobserved predecessor (2022-12-31). Both count as a reactivation in the start month, not as
+      unclassified and not as new.
+    model: fct_member_month
+    given:
+      - input: ref('dim_date')
+        rows:
+          - {date_day: "2023-01-01", month_start: "2023-01-01", month_end: "2023-01-31"}
+          - {date_day: "2023-03-01", month_start: "2023-03-01", month_end: "2023-03-31"}
+      - input: ref('dim_member')
+        rows:
+          - {member_id: M1, home_club_id: C01, first_join_date: "2022-05-10", cohort_month: null, cohort_label: pre-2023, is_run_in: true}
+          - {member_id: M2, home_club_id: C01, first_join_date: "2022-06-20", cohort_month: null, cohort_label: pre-2023, is_run_in: true}
+      - input: ref('stg_membership')
+        rows:
+          - {membership_id: A, member_id: M1, start_date: "2023-03-15", end_date: null, end_reason: null}
+          - {membership_id: A2, member_id: M2, start_date: "2023-01-31", end_date: null, end_reason: null}
+      - input: ref('int_membership__relationships')
+        rows:
+          - {membership_id: A, member_id: M1, relationship_id: M1-R1, relationship_start: "2023-03-15", relationship_end: null, relationship_end_reason: null, next_start_gap_days: null, is_relationship_end: true}
+          - {membership_id: A2, member_id: M2, relationship_id: M2-R1, relationship_start: "2023-01-31", relationship_end: null, relationship_end_reason: null, next_start_gap_days: null, is_relationship_end: true}
+    expect:
+      rows:
+        - {member_id: M1, month_start: "2023-03-01", is_new: false, is_reactivation: true, is_start_unclassified: false}
+        - {member_id: M2, month_start: "2023-01-01", is_new: false, is_reactivation: true, is_start_unclassified: false}
+        - {member_id: M2, month_start: "2023-03-01", is_new: false, is_reactivation: false, is_start_unclassified: false}
+  - name: run_in_first_observed_start_inside_the_gap_threshold_stays_unclassified
+    description: >
+      Two run-in members whose first observed membership starts in January 2023 within 30 days of the latest possible
+      end of the unobserved predecessor: M1 on 2023-01-30 (a gap of exactly 30 days is still a continuation) and M2 on
+      2023-01-02. Both stay unclassified: neither new nor reactivation.
+    model: fct_member_month
+    given:
+      - input: ref('dim_date')
+        rows:
+          - {date_day: "2023-01-01", month_start: "2023-01-01", month_end: "2023-01-31"}
+      - input: ref('dim_member')
+        rows:
+          - {member_id: M1, home_club_id: C01, first_join_date: "2022-05-10", cohort_month: null, cohort_label: pre-2023, is_run_in: true}
+          - {member_id: M2, home_club_id: C01, first_join_date: "2022-06-20", cohort_month: null, cohort_label: pre-2023, is_run_in: true}
+      - input: ref('stg_membership')
+        rows:
+          - {membership_id: A, member_id: M1, start_date: "2023-01-30", end_date: null, end_reason: null}
+          - {membership_id: A2, member_id: M2, start_date: "2023-01-02", end_date: null, end_reason: null}
+      - input: ref('int_membership__relationships')
+        rows:
+          - {membership_id: A, member_id: M1, relationship_id: M1-R1, relationship_start: "2023-01-30", relationship_end: null, relationship_end_reason: null, next_start_gap_days: null, is_relationship_end: true}
+          - {membership_id: A2, member_id: M2, relationship_id: M2-R1, relationship_start: "2023-01-02", relationship_end: null, relationship_end_reason: null, next_start_gap_days: null, is_relationship_end: true}
+    expect:
+      rows:
+        - {member_id: M1, month_start: "2023-01-01", is_new: false, is_reactivation: false, is_start_unclassified: true}
+        - {member_id: M2, month_start: "2023-01-01", is_new: false, is_reactivation: false, is_start_unclassified: true}

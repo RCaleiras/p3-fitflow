@@ -1,0 +1,241 @@
+version: 2
+
+models:
+  - name: fct_visits
+    description: >
+      Grain: one row per kept visit (a scan that is not a duplicate), linked to every raw scan through
+      int_visits__deduplicated (kept_visit_id = visit_id). Implements the visits rule of metric_definitions.md section 8
+      and the visit-duration rule of section 9. Carries the visited club and the member's home club separately, the raw
+      and effective check-out (effective = raw, or the club median capped at closing when missing, flagged by
+      is_checkout_imputed) and the number of duplicate scans collapsed into the visit. Materialised as a table (marts
+      default): it is the base of the attendance and occupancy aggregates and the contract fixes its column types for
+      Tableau.
+      Clustering: the table is clustered by visited_club_id and member_id, kept because the measurement
+      below shows fewer bytes processed. Query 1, visits per month at one club (filter visited_club_id = 'C02'):
+      total_bytes_processed 43,815,629 (billed 44,040,192) unclustered, 16,049,475 (billed 16,777,216) clustered.
+      Query 2, the visits of one member at one club: 74,149,526 (billed 74,448,896) unclustered, 44,444,700 (billed
+      45,088,768) clustered. The table is 3.4 million rows and about 270 MB, so the saving is small in absolute terms;
+      on-demand billing rounds each referenced table up to a 10 MB minimum, which does not mask the effect here
+      because the clustered figures stay above it. No date partitioning: the data volume is small (3.4 million
+      rows, about 270 MB) and, in billed mode, tables and partitions do not expire; partitioning
+      by check_in_date would be the next step if the data grew. maximum_bytes_billed checks an estimate that can exceed the clustered bytes
+      actually billed. Limitations: visits are recorded check-ins, not people present (use occupancy for how full);
+      about 2% of visits have an imputed check-out, flagged by is_checkout_imputed, which makes their duration an
+      estimate.
+    config:
+      cluster_by: [visited_club_id, member_id]
+      contract:
+        enforced: true
+    data_tests:
+      - dbt_utils.unique_combination_of_columns:
+          arguments:
+            combination_of_columns: [visit_id]
+    columns:
+      - name: visit_id
+        description: "Identifier of the kept scan, the visit."
+        data_type: string
+        data_tests:
+          - unique
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('int_visits__deduplicated')
+                field: visit_id
+      - name: member_id
+        description: "Member who visited."
+        data_type: string
+        data_tests:
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('stg_member')
+                field: member_id
+      - name: visited_club_id
+        description: Club where the check-in happened (operational attribution).
+        data_type: string
+        data_tests:
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('stg_club')
+                field: club_id
+      - name: home_club_id
+        description: The member's home club (attribution of visits per member per week).
+        data_type: string
+        data_tests:
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('stg_club')
+                field: club_id
+      - name: check_in_at
+        description: Check-in, local Lisbon wall-clock time (DATETIME).
+        data_type: datetime
+        data_tests:
+          - not_null
+      - name: check_in_date
+        description: "Date of check_in_at, local Lisbon."
+        data_type: date
+        data_tests:
+          - not_null
+      - name: check_out_at_raw
+        description: Check-out as scanned; null when the member did not scan out.
+        data_type: datetime
+      - name: check_out_at_effective
+        description: The raw check-out, or the imputed one (club median, capped at closing) when it is missing.
+        data_type: datetime
+        data_tests:
+          - not_null
+      - name: duration_seconds
+        description: Whole seconds from check-in to the effective check-out.
+        data_type: int64
+        data_tests:
+          - not_null
+          - dbt_utils.accepted_range:
+              arguments:
+                min_value: 0
+      - name: is_checkout_imputed
+        description: "True when the check-out was missing and was imputed (club median, capped at closing)."
+        data_type: boolean
+        data_tests:
+          - not_null
+      - name: dropped_duplicate_scans
+        description: Number of duplicate raw scans collapsed into this visit; 0 when none.
+        data_type: int64
+        data_tests:
+          - not_null
+          - dbt_utils.accepted_range:
+              arguments:
+                min_value: 0
+  - name: fct_club_hour_occupancy
+    description: >
+      Grain: one row per club and open hour slot (club_id, slot_start), including slots with no visits. overlap_seconds
+      is the number of whole seconds kept visits overlap the slot [slot_start, slot_start + 1 hour); capacity_seconds is
+      max safe occupancy x 3600; visits_started counts kept visits whose check-in falls in the slot. Implements the
+      occupancy and capacity-hours rules of metric_definitions.md section 9: occupancy-hours = overlap_seconds / 3600,
+      and utilisation = sum(overlap_seconds) / sum(capacity_seconds), never an average of slot rates. Both seconds
+      columns are additive. A visit adds seconds only to the slots it overlaps by more than zero seconds, so a visit
+      starting on the hour adds nothing to the previous slot and none ends after closing. Materialised as a table
+      (marts default): every occupancy aggregate and the Tableau extract read it, and the visit-by-hour expansion over
+      all kept visits is computed once.
+      Clustering: not clustered and not measured; the table is 57,582 rows (about 3 MB), below the 10 MB per-table
+      minimum of on-demand billing, so clustering could not lower the billed bytes. Limitations: true occupancy is not
+      computable because true check-outs are never published; this is the reference occupancy, an estimate from
+      check-in and check-out times in which imputed check-outs make flagged visits less precise, hourly averages hide
+      peaks inside the hour, and capacity is the maximum safe occupancy, not the physical maximum.
+    config:
+      contract:
+        enforced: true
+    data_tests:
+      - dbt_utils.unique_combination_of_columns:
+          arguments:
+            combination_of_columns: [club_id, slot_start]
+    columns:
+      - name: club_id
+        description: Club the slot belongs to.
+        data_type: string
+        data_tests:
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('stg_club')
+                field: club_id
+      - name: slot_start
+        description: Start of the hour slot, local Lisbon wall-clock time (DATETIME).
+        data_type: datetime
+        data_tests:
+          - not_null
+      - name: slot_date
+        description: Calendar date of the slot, local Lisbon.
+        data_type: date
+        data_tests:
+          - not_null
+      - name: slot_hour
+        description: Hour of day of the slot, 0 to 23.
+        data_type: int64
+        data_tests:
+          - not_null
+      - name: overlap_seconds
+        description: Additive. Whole seconds that kept visits overlap the slot; 0 when no visit overlaps.
+        data_type: int64
+        data_tests:
+          - not_null
+          - dbt_utils.accepted_range:
+              arguments:
+                min_value: 0
+      - name: capacity_seconds
+        description: Additive. Max safe occupancy x 3600 for the slot.
+        data_type: int64
+        data_tests:
+          - not_null
+          - dbt_utils.accepted_range:
+              arguments:
+                min_value: 1
+      - name: visits_started
+        description: Number of kept visits whose check-in is in the slot; 0 when none.
+        data_type: int64
+        data_tests:
+          - not_null
+          - dbt_utils.accepted_range:
+              arguments:
+                min_value: 0
+
+unit_tests:
+  - name: visit_spanning_two_slots_is_split
+    description: A visit 18:40 to 19:20 adds 1200 seconds to the 18:00 slot and 1200 seconds to the 19:00 slot.
+    model: fct_club_hour_occupancy
+    given:
+      - input: ref('int_club__hour_slots')
+        rows:
+          - {club_id: C01, slot_date: "2024-03-12", slot_hour: 18, slot_start: "2024-03-12 18:00:00", capacity_seconds: 540000}
+          - {club_id: C01, slot_date: "2024-03-12", slot_hour: 19, slot_start: "2024-03-12 19:00:00", capacity_seconds: 540000}
+      - input: ref('int_visits__durations')
+        rows:
+          - {visit_id: V1, club_id: C01, check_in_at: "2024-03-12 18:40:00", check_out_at_effective: "2024-03-12 19:20:00", duration_seconds: 2400}
+    expect:
+      rows:
+        - {club_id: C01, slot_start: "2024-03-12 18:00:00", slot_date: "2024-03-12", slot_hour: 18, overlap_seconds: 1200, capacity_seconds: 540000, visits_started: 1}
+        - {club_id: C01, slot_start: "2024-03-12 19:00:00", slot_date: "2024-03-12", slot_hour: 19, overlap_seconds: 1200, capacity_seconds: 540000, visits_started: 0}
+  - name: visit_starting_on_the_hour_adds_nothing_to_the_previous_slot
+    description: A visit 19:00 to 19:30 adds 1800 seconds to the 19:00 slot; the 18:00 slot stays at 0.
+    model: fct_club_hour_occupancy
+    given:
+      - input: ref('int_club__hour_slots')
+        rows:
+          - {club_id: C01, slot_date: "2024-03-12", slot_hour: 18, slot_start: "2024-03-12 18:00:00", capacity_seconds: 540000}
+          - {club_id: C01, slot_date: "2024-03-12", slot_hour: 19, slot_start: "2024-03-12 19:00:00", capacity_seconds: 540000}
+      - input: ref('int_visits__durations')
+        rows:
+          - {visit_id: V1, club_id: C01, check_in_at: "2024-03-12 19:00:00", check_out_at_effective: "2024-03-12 19:30:00", duration_seconds: 1800}
+    expect:
+      rows:
+        - {club_id: C01, slot_start: "2024-03-12 18:00:00", slot_date: "2024-03-12", slot_hour: 18, overlap_seconds: 0, capacity_seconds: 540000, visits_started: 0}
+        - {club_id: C01, slot_start: "2024-03-12 19:00:00", slot_date: "2024-03-12", slot_hour: 19, overlap_seconds: 1800, capacity_seconds: 540000, visits_started: 1}
+  - name: visit_ending_at_closing_adds_nothing_after_closing
+    description: A visit 22:15 to 23:00 (closing) adds 2700 seconds to the 22:00 slot; the 23:00 row stands in for the next hour and stays at 0.
+    model: fct_club_hour_occupancy
+    given:
+      - input: ref('int_club__hour_slots')
+        rows:
+          - {club_id: C01, slot_date: "2024-03-12", slot_hour: 22, slot_start: "2024-03-12 22:00:00", capacity_seconds: 540000}
+          - {club_id: C01, slot_date: "2024-03-12", slot_hour: 23, slot_start: "2024-03-12 23:00:00", capacity_seconds: 540000}
+      - input: ref('int_visits__durations')
+        rows:
+          - {visit_id: V1, club_id: C01, check_in_at: "2024-03-12 22:15:00", check_out_at_effective: "2024-03-12 23:00:00", duration_seconds: 2700}
+    expect:
+      rows:
+        - {club_id: C01, slot_start: "2024-03-12 22:00:00", slot_date: "2024-03-12", slot_hour: 22, overlap_seconds: 2700, capacity_seconds: 540000, visits_started: 1}
+        - {club_id: C01, slot_start: "2024-03-12 23:00:00", slot_date: "2024-03-12", slot_hour: 23, overlap_seconds: 0, capacity_seconds: 540000, visits_started: 0}
+  - name: empty_slot_has_zero_overlap_and_full_capacity
+    description: A slot nobody visits keeps its row with 0 overlap seconds, its full capacity and 0 visits started.
+    model: fct_club_hour_occupancy
+    given:
+      - input: ref('int_club__hour_slots')
+        rows:
+          - {club_id: C01, slot_date: "2024-03-12", slot_hour: 6, slot_start: "2024-03-12 06:00:00", capacity_seconds: 540000}
+      - input: ref('int_visits__durations')
+        rows:
+          - {visit_id: V1, club_id: C02, check_in_at: "2024-03-12 06:10:00", check_out_at_effective: "2024-03-12 06:50:00", duration_seconds: 2400}
+    expect:
+      rows:
+        - {club_id: C01, slot_start: "2024-03-12 06:00:00", slot_date: "2024-03-12", slot_hour: 6, overlap_seconds: 0, capacity_seconds: 540000, visits_started: 0}

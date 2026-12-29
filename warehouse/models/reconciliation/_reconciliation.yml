@@ -1,0 +1,121 @@
+version: 2
+
+models:
+  - name: recon_g3
+    description: >
+      Grain: one row per published value of the G3 validation report (one row per row of the seed g3_expected,
+      metric x scope). Each value is computed from the model that owns it and
+      compared unrounded in NUMERIC: exact, or within half a unit of the last published decimal
+      (abs(dbt_value - published_value) <= 0.5 x 10^-published_decimals). A peak slot passes when the published slot
+      belongs to the set of slots sharing the club's maximum overlap_seconds (dbt_value 1, published 1). Churn and
+      eligible counts use is_churned_g3_algorithm over 2023-01..2025-11. A published row without a computed value has a
+      null dbt_value and fails. View.
+      metric_definitions.md section: none of its own; it checks the warehouse against the published G3 report
+      (docs/validation/g3_report.md), which covers sections 4 and 7 to 9. Materialised as a
+      view (reconciliation default): it is recomputed from the current marts on every read and stores nothing.
+      Limitations: the G3 churn flag is for reconciliation only and never feeds a business metric; churn is compared
+      over 2023-01..2025-11 because December 2025 is provisional; the report is a published reference, so a pass means
+      agreement with it, not independent truth.
+    columns:
+      - name: metric
+        description: Metric name from the seed.
+        data_tests:
+          - not_null
+      - name: scope
+        description: chain or club_id.
+        data_tests:
+          - not_null
+      - name: period
+        description: Period the value covers, or the published slot for peak_slot.
+      - name: published_value
+        description: Value printed in docs/validation/g3_report.md.
+        data_tests:
+          - not_null
+      - name: dbt_value
+        description: Value computed from the warehouse, unrounded; null when the metric could not be computed.
+      - name: comparison
+        description: exact or half_unit.
+      - name: published_decimals
+        description: Decimals of the published value.
+      - name: passed
+        description: True when the warehouse value matches the published one under the comparison rule.
+        data_tests:
+          - not_null
+    data_tests:
+      - dbt_utils.unique_combination_of_columns:
+          arguments:
+            combination_of_columns: [metric, scope]
+  - name: recon_churn_sets
+    description: >
+      Grain: one row per member-month (member_id, month_start) in the symmetric difference between is_churned and
+      is_churned_g3_algorithm over 2023-01..2025-11. is_documented_case
+      is computed from the membership spells without using either flag: a member eligible in M (active on the last day
+      of M-1) leaves in M with reason voluntary or payment_failure, starts a new membership within 30 days, and that
+      rejoin also ends in M with reason voluntary or payment_failure and no start within 30 days after it (for
+      example a cooling-off cancellation); and is_churned is true while is_churned_g3_algorithm is false. Spec 6.2
+      allows no other difference. View.
+      metric_definitions.md section: none of its own; it explains the difference between section 4 and the G3
+      algorithm. Materialised as a view (reconciliation default): it is recomputed from the
+      current marts on every read and stores nothing. Limitations: compares 2023-01..2025-11 only; the documented case
+      is derived from membership spells and is the only difference allowed (4 member-months in the current data);
+      is_churned_g3_algorithm is reconciliation-only.
+    data_tests:
+      - dbt_utils.unique_combination_of_columns:
+          arguments:
+            combination_of_columns: [member_id, month_start]
+    columns:
+      - name: member_id
+        description: "Member in the symmetric difference."
+        data_tests:
+          - not_null
+      - name: month_start
+        description: "First day of the month in which the two churn flags differ."
+        data_tests:
+          - not_null
+      - name: is_churned
+        description: Business churn flag (metric_definitions.md section 4).
+        data_tests:
+          - not_null
+      - name: is_churned_g3_algorithm
+        description: G3 churn flag, for reconciliation only.
+        data_tests:
+          - not_null
+      - name: is_documented_case
+        description: True when the difference is the documented case, derived from membership spells.
+        data_tests:
+          - not_null
+  - name: recon_finance
+    description: >
+      Grain: one row per billing identity (check_name). recognised_conserves compares
+      the sum of recognised revenue over all history with billed minus written-off billed minus provisional billed
+      minus the subscription lines that were refunded (taken from stg_invoice_line and the refund payments, not from
+      fct_invoices.refunded_amount). collected_conserves compares succeeded charges plus refunds with the billed
+      amount of collected invoices minus refunds. outcomes_partition compares the invoice count with the count of
+      collected, written-off and provisional invoices; outcomes_unclassified counts invoices with any other outcome
+      (expected 0). difference is left_value minus right_value. Money in NUMERIC. View.
+      metric_definitions.md section: none of its own; it checks the identities behind section 7 (recognised, billed,
+      collected). Materialised as a view (reconciliation default): it is recomputed from the current marts on every
+      read and stores nothing. Limitations: the recognised identity holds over the whole history including 2026
+      service months, so it does not tie to any period total; it checks conservation, not the correctness of the
+      business rules.
+    columns:
+      - name: check_name
+        description: "Identity checked: recognised_conserves, collected_conserves, outcomes_partition or outcomes_unclassified."
+        data_tests:
+          - unique
+          - not_null
+          - accepted_values:
+              arguments:
+                values: [recognised_conserves, collected_conserves, outcomes_partition, outcomes_unclassified]
+      - name: left_value
+        description: "Left side of the identity named by check_name (NUMERIC, or a count for the outcome checks)."
+        data_tests:
+          - not_null
+      - name: right_value
+        description: "Right side of the identity named by check_name (NUMERIC, or a count for the outcome checks)."
+        data_tests:
+          - not_null
+      - name: difference
+        description: left_value - right_value; 0 when the identity holds.
+        data_tests:
+          - not_null

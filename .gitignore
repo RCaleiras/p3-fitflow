@@ -1,0 +1,45 @@
+# --- Secrets and credentials (never commit) ---
+.env
+.env.*
+!.env.example
+# GCP credentials are JSON files. The project has no committed JSON;
+# if one is ever needed, add an explicit negation (e.g. !config/schema.json).
+*.json
+*.pem
+*.key
+*.p12
+# dbt profiles can hold project IDs and auth settings; commit profiles.example.yml instead
+profiles.yml
+
+# --- Generated data (reproducible from config + seed) ---
+data/raw/
+data/interim/
+# CSV files for Tableau, written by scripts/export_tableau.py
+exports/
+
+# --- Python ---
+.venv/
+venv/
+.venv-dbt/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.coverage
+htmlcov/
+
+# --- dbt ---
+warehouse/target/
+warehouse/logs/
+warehouse/dbt_packages/
+
+# --- Tableau local working files (published workbook lives on Tableau Public) ---
+*.twbr
+*.twbx
+tableau/*.csv
+*.tmp
+
+# --- OS / editor ---
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
