@@ -1,5 +1,5 @@
 -- Question: which member groups had the highest churn in 2025, by tenure, plan and recent attendance?
--- Design section 6; feeds the driver views and the decision text of the Churn page.
+-- Feeds the driver views and the decision text of the Churn page.
 -- Churn rate by driver (metric_definitions.md section 5a), recomputed from summed counts. December 2025 is
 -- provisional. The three cuts describe the same members one driver at a time; they are not independent effects.
 with params as (

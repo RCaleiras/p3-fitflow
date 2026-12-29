@@ -1,5 +1,5 @@
 -- Question: how full is each club, and the chain, at its busy hours of the week?
--- Design section 7.1 (Correction 2); feeds the peak utilisation tile on the Summary page.
+-- Feeds the peak utilisation tile on the Summary page.
 -- Peak utilisation (metric_definitions.md section 9) is the nearest-rank 90th percentile of the weekday x hour cell
 -- utilisations: the cell at rank ceil(0.9 * N) in ascending order. It is a real cell, shown with its weekday, hour,
 -- seconds and N. For the chain (club_id = 'ALL'), each cell first sums the clubs.

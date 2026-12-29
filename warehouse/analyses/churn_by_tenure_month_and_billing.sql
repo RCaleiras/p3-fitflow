@@ -1,5 +1,5 @@
 -- Question: when do new members decide to leave, and when do they actually leave?
--- Design section 6; feeds the decision text of the Churn page. The tenure bands hide this: a monthly cancellation
+-- Feeds the decision text of the Churn page. The tenure bands hide this: a monthly cancellation
 -- takes effect after 30 days of notice, at the end of the billing period (business_rules.md section 6), so many exits
 -- decided in tenure months 1-3 fall in the band 4-12. Annual members leave at the renewal, in tenure month 12.
 -- One row per billing period and tenure month (metric_definitions.md section 5a), over eligible member-months: the

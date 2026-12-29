@@ -1,5 +1,5 @@
 -- Question: does banding run-in members on a lower-bound tenure hide the churn of the first three months?
--- Design section 6 (Correction 5); feeds the note next to the tenure view on the Churn page.
+-- Feeds the note next to the tenure view on the Churn page.
 -- Churn rate by tenure band (metric_definitions.md section 5a) for all members, without run-in members and for run-in
 -- members only. December 2025 (provisional) is left out, and the period starts in 2023-02 like the attendance views.
 with params as (

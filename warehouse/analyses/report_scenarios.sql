@@ -1,5 +1,5 @@
 -- Question: what would each decision of the executive report be worth, under one stated assumption each?
--- Design section 7.5. These are projections, not observations: every assumption is a parameter below, chosen for
+-- These are projections, not observations: every assumption is a parameter below, chosen for
 -- illustration and not estimated from the data. The base is calendar year 2025, all clubs (December provisional).
 -- The scenarios must not be added together: the early exits of the second are part of the exits of the first.
 with params as (

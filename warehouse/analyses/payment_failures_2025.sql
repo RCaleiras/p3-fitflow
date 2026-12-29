@@ -1,5 +1,5 @@
 -- Question: what do failed payments cost, and how much churn do they cause next to members who choose to leave?
--- Design section 7.3; feeds the Churn and Revenue decision texts and the executive report.
+-- Feeds the Churn and Revenue decision texts and the executive report.
 -- Home club, calendar year 2025, all clubs. December 2025 churn and recovery are provisional. The recovery rate follows
 -- metric_definitions.md section 7.4. The written-off amount is dated by the month of the final failed attempt.
 with params as (

@@ -1,5 +1,5 @@
 -- Question: what do the 2025 tiles of the Summary page show, per club and for the chain (club_id = 'ALL')?
--- Design section 7.1; the peak utilisation tile comes from peak_utilisation_2025.sql.
+-- The peak utilisation tile comes from peak_utilisation_2025.sql.
 -- Active members are a stock: only the last month is read, never a sum over months. The churn rate is recomputed from
 -- the summed counts of January to December; December 2025 is provisional.
 with params as (

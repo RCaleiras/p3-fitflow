@@ -1,5 +1,5 @@
 -- Question: how much of the recovery rate depends on the invoices still being retried at the data end?
--- Design section 7.2 (Correction 1); feeds the recovery rate on the Revenue page.
+-- Feeds the recovery rate on the Revenue page.
 -- Invoices dated 2023-2025. The rule of metric_definitions.md section 7.4 takes provisional invoices out of the
 -- denominator. Expected: 8,673 failures, 4,718 recovered, 47 provisional, 54.4% before the rule and 54.7% with it.
 -- The warehouse stage counts (8,880 and 4,925) also include 207 failed and recovered invoices dated 2022.

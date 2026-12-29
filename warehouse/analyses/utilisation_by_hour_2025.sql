@@ -1,5 +1,5 @@
 -- Question: which hours are full and which are empty, on weekdays and at the weekend?
--- Design section 7.3; feeds the Utilisation decision text and the executive report.
+-- Feeds the Utilisation decision text and the executive report.
 -- All clubs, calendar year 2025. Utilisation is summed overlap seconds over summed capacity seconds: the average share
 -- of the maximum safe occupancy, estimated from check-ins and check-outs. Peaks within an hour are higher.
 with params as (
