@@ -130,6 +130,8 @@ Every page is a dashboard of fixed size, 1200 × 900, with:
 - a yellow **Decision** banner (not on Summary, which has the cards), with the figure behind it (section 5.6);
 - the footer: `Synthetic data. Effects are built in by the data generator. Metric definitions: https://github.com/RCaleiras/p3-fitflow/blob/main/docs/metric_definitions.md`.
 
+The pages use a dark grey background (`#2b2b2f`) with white titles (`#ffffff`) and light grey secondary text (`#c6c6ce`), matching the animated summary. Decision boxes stay cream (`#fff3cd`) with dark text. On both heatmaps, a lighter blue means a higher value.
+
 Use one colour per club, the same on every page. Do not use red against green to carry meaning. Do not rely on colour alone for December 2025: it also has the label.
 
 **Tooltips.** Every worksheet has its own tooltip, in English, with a readable label for each value and no field name such as `tenure_band`. Months read `Jul 2024`. The dashed segments add `December 2025 is provisional`.
