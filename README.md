@@ -4,6 +4,8 @@
 
 **[Watch the 85-second animated summary](https://rcaleiras.github.io/p3-fitflow/demo/)** · [Dashboard](https://public.tableau.com/app/profile/rui.caleiras/viz/FitFlow/Summary) · [Executive report](docs/report/executive_report.pdf)
 
+[![Churn page of the FitFlow dashboard: monthly churn by club, members who left by reason, and churn by tenure, plan and attendance](docs/images/dashboard_churn.png)](https://public.tableau.com/app/profile/rui.caleiras/viz/FitFlow/Summary)
+
 **Status:** complete. The synthetic data generator, the BigQuery and dbt warehouse, the Tableau dashboard, the executive report and the animated summary are built and published.
 
 ## Business questions
