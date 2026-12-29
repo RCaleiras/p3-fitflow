@@ -4,7 +4,7 @@
 
 Every dashboard figure and report finding uses exactly these definitions. Status follows [business_rules.md](business_rules.md): **Approved** (decided 2026-10-14) or **Proposed** (needs approval before the SQL that implements it).
 
-Source table names refer to the planned raw tables (`club`, `plan`, `plan_price`, `member`, `membership`, `invoice`, `invoice_line`, `payment`, `visit`). Model names (`fct_…`) are planned and may change.
+Source table names refer to the raw tables (`club`, `plan`, `plan_price`, `member`, `membership`, `invoice`, `invoice_line`, `payment`, `visit`). Model names (`fct_…`) refer to the dbt models in `warehouse/models`.
 
 ---
 
@@ -121,7 +121,7 @@ Recognition is calculated per **invoice line**, by product type. *(Approved)*
 - **Written-off invoices** (three failed payment attempts): all lines recognise **€0**. *(Approved)*
 - **Refunded annual subscription lines:** any amount recognised before the refund is reversed in the **refund month** (the month of the effective refund payment date), so the line's net recognised total is €0. The membership ends on the cancellation date, so no later months are recognised. The `joining_fee` line on the same invoice is not refunded and stays recognised. *(Approved: refunds reverse in their month; netting to €0 Approved for planning 2026-11-11.)* Two cases are explicit: the reversal uses the **effective refund payment date**, which can be later than the cancellation date when the charge is collected later; recognition and refund in the **same month** net to €0. The €0 net total of the line holds over the line's **whole history**.
 - **Price changes and plan changes** need no special handling: each line already carries the price actually charged.
-- **Source:** `invoice`, `invoice_line`, `payment`. Planned model `fct_revenue_recognised` at grain **invoice line × service month**, fully additive.
+- **Source:** `invoice`, `invoice_line`, `payment`. Model `fct_revenue_recognised` at grain **invoice line × service month**, fully additive.
 - **Edge case:** an invoice issued in late December 2025 whose payment retries are still pending at the data end is treated as **unpaid and provisional**: it is billed but not yet recognised.
 
 ### 7.2 Billed revenue
@@ -172,7 +172,7 @@ Recognition is calculated per **invoice line**, by product type. *(Approved)*
 | Capacity-hours | Max safe occupancy × open hours in the slot (open slots only) | Approved |
 | Utilisation | Σ occupancy-hours ÷ Σ capacity-hours over the selected slots | Approved |
 
-- **Grain:** club × hour slot during opening hours. Planned model `fct_club_hour_occupancy`.
+- **Grain:** club × hour slot during opening hours. Model `fct_club_hour_occupancy`.
 - **Aggregation:** occupancy-hours and capacity-hours are additive. **Utilisation is never averaged**; it is recalculated from the summed parts.
 - **Peak utilisation** *(Proposed 2026-12-19; Approved 2026-12-27)*: for a period (the dashboard uses calendar year 2025), group the open slots into weekday × hour cells. Each cell's utilisation = Σ occupancy-hours ÷ Σ capacity-hours over its slots in the period; for the chain, a cell sums the clubs first. Peak utilisation is the **90th percentile of the cell utilisations, nearest-rank method**: sort the N cells by utilisation in ascending order and take the cell at rank ⌈0.9 × N⌉. Nearest rank always picks a real cell, so the figure is always shown with that cell (weekday and hour), its occupancy and capacity seconds, and N. It replaces a single-cell maximum, which is sensitive to outliers and to small-capacity cells (notably C04).
 - **Edge cases:** closed days (25 Dec, 1 Jan, 1 May) have no slots. C04 has no slots before 2024-09-01.
