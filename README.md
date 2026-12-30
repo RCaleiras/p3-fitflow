@@ -8,6 +8,10 @@
 
 **Status:** complete. The synthetic data generator, the BigQuery and dbt warehouse, the Tableau dashboard, the executive report and the animated summary are built and published.
 
+## The project in one minute
+
+<img src="docs/images/animation.gif" width="480" alt="Animation on synthetic data: 44 of every 1,000 members leave each month, most by choice and mostly on monthly plans; the first two months are the riskiest; retries recover over half of the failed payments; the fullest hour averages 66% of capacity">
+
 ## Business questions
 
 FitFlow runs four clubs in Portugal. Its Operations Director needs to understand:
